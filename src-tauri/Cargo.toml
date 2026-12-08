@@ -1,0 +1,56 @@
+[package]
+name = "tensorportal"
+version = "0.1.0"
+license = "Apache-2.0"
+description = "TensorPortal local LLM gateway and multi-endpoint AI desktop workbench"
+authors = ["wuliRothschild"]
+edition = "2021"
+default-run = "TensorPortal"
+
+[lib]
+name = "tensorportal_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "TensorPortal"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["json", "multipart", "stream"] }
+tokio = { version = "1", features = ["time", "rt-multi-thread", "process", "fs", "sync", "net", "io-util", "macros"] }
+axum = { version = "0.8", features = ["ws", "tokio"] }
+tower-http = { version = "0.6", features = ["cors"] }
+serde_yaml = "0.9"
+sysinfo = "0.37"
+futures-util = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+bytes = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_Registry",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_Threading",
+  "Win32_System_ProcessStatus",
+  "Win32_System_JobObjects",
+  "Win32_Security"
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "s"

@@ -1,0 +1,357 @@
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", "Fira Code", Consolas, monospace;
+
+  --accent: #38bdf8;
+  --accent-rgb: 56, 189, 248;
+  --accent-2: #818cf8;
+  --accent-soft: rgba(var(--accent-rgb), 0.14);
+  --accent-border: rgba(var(--accent-rgb), 0.42);
+  --accent-glow: rgba(var(--accent-rgb), 0.28);
+
+  --glass-alpha: 0.72;
+  --glass-blur: 20px;
+  --wall-alpha: 0.28;
+  --wall-blur: 10px;
+
+  --ok: #10b981;
+  --ok-soft: rgba(16, 185, 129, 0.14);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.15);
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.14);
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-fast: 180ms;
+  --dur-mid: 280ms;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --panel-radius: var(--radius-md);
+
+  --stage-bg: #0a0e16;
+  --stage-tint: rgba(10, 14, 22, 0.84);
+  --frame-bg: rgba(12, 17, 27, 0.94);
+  --frame-border: rgba(148, 163, 184, 0.16);
+  --frame-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --frame-blur: blur(18px);
+
+  --panel-bg: rgba(var(--panel-rgb), var(--glass-alpha));
+  --panel-recess: rgba(var(--bg-rgb), 0.58);
+  --panel-border: var(--border);
+  --panel-highlight: var(--specular);
+  --panel-blur: blur(var(--glass-blur)) saturate(165%);
+  --text-dim: var(--muted);
+  --log-bg: rgba(var(--bg-rgb), 0.62);
+  --log-text: var(--text-soft);
+  --btn-primary-fg: #06101c;
+}
+
+/* Preset 1: Obsidian (Default crisp dark workstation) */
+:root[data-theme="obsidian"] {
+  --bg-rgb: 10, 14, 22;
+  --panel-rgb: 18, 24, 38;
+  --panel-2-rgb: 26, 34, 52;
+  --border: rgba(148, 163, 184, 0.15);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --specular: rgba(255, 255, 255, 0.08);
+  --text: #e8eef6;
+  --text-soft: #cbd5e1;
+  --muted: #8896ab;
+  --text-dim: #64748b;
+  --ambient-a: rgba(56, 189, 248, 0.10);
+  --ambient-b: rgba(99, 102, 241, 0.09);
+
+  --stage-bg: radial-gradient(circle at 18% 12%, #131c2e 0%, #0a0e16 58%, #06090f 100%);
+  --stage-tint: rgba(10, 14, 22, 0.84);
+  --frame-bg: rgba(11, 15, 24, 0.94);
+  --frame-border: rgba(148, 163, 184, 0.16);
+  --frame-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --frame-blur: blur(18px);
+
+  --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.28);
+  color-scheme: dark;
+}
+
+/* Preset 2: Liquid Glass (Classic frosted sapphire layer) */
+:root[data-theme="liquid-glass"] {
+  --bg-rgb: 11, 17, 29;
+  --panel-rgb: 23, 33, 52;
+  --panel-2-rgb: 34, 48, 74;
+  --border: rgba(226, 232, 240, 0.18);
+  --border-strong: rgba(226, 232, 240, 0.34);
+  --specular: rgba(255, 255, 255, 0.22);
+  --text: #f1f6fc;
+  --text-soft: #dbe7f5;
+  --muted: #9eb0c7;
+  --text-dim: #7990ad;
+  --ambient-a: rgba(56, 189, 248, 0.16);
+  --ambient-b: rgba(167, 139, 250, 0.15);
+
+  --stage-bg: radial-gradient(circle at 22% 18%, #16233b 0%, #0b111d 60%, #070b14 100%);
+  --stage-tint: rgba(11, 17, 29, 0.80);
+  --frame-bg: linear-gradient(145deg, rgba(255, 255, 255, 0.11) 0%, rgba(22, 33, 55, 0.68) 100%);
+  --frame-border: rgba(226, 232, 240, 0.24);
+  --frame-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  --frame-blur: blur(var(--glass-blur, 26px)) saturate(165%);
+
+  --shadow-card: 0 12px 38px rgba(2, 6, 23, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.20);
+  color-scheme: dark;
+}
+
+/* Preset 3: Aurora (Deep night emerald-indigo gradient) */
+:root[data-theme="aurora"] {
+  --bg-rgb: 7, 14, 24;
+  --panel-rgb: 13, 25, 39;
+  --panel-2-rgb: 20, 38, 56;
+  --border: rgba(94, 234, 212, 0.16);
+  --border-strong: rgba(94, 234, 212, 0.32);
+  --specular: rgba(167, 243, 208, 0.12);
+  --text: #e6f4f1;
+  --text-soft: #c7e3de;
+  --muted: #7da6a3;
+  --text-dim: #5d8683;
+  --ambient-a: rgba(16, 185, 129, 0.15);
+  --ambient-b: rgba(56, 189, 248, 0.14);
+
+  --stage-bg: radial-gradient(circle at 15% 15%, #0c2233 0%, #070e18 58%, #050a11 100%);
+  --stage-tint: rgba(7, 14, 24, 0.84);
+  --frame-bg: rgba(7, 14, 24, 0.92);
+  --frame-border: rgba(94, 234, 212, 0.18);
+  --frame-shadow: inset 0 1px 0 rgba(167, 243, 208, 0.12);
+  --frame-blur: blur(18px);
+
+  --shadow-card: 0 12px 34px rgba(0, 8, 16, 0.36);
+  color-scheme: dark;
+}
+
+/* Preset 4: Daylight (Warm porcelain light theme) */
+:root[data-theme="daylight"] {
+  --bg-rgb: 243, 246, 250;
+  --panel-rgb: 255, 255, 255;
+  --panel-2-rgb: 241, 245, 249;
+  --border: rgba(15, 23, 42, 0.10);
+  --border-strong: rgba(15, 23, 42, 0.20);
+  --specular: rgba(255, 255, 255, 0.85);
+  --text: #0f172a;
+  --text-soft: #334155;
+  --muted: #64748b;
+  --text-dim: #94a3b8;
+  --ambient-a: rgba(14, 165, 233, 0.10);
+  --ambient-b: rgba(99, 102, 241, 0.08);
+
+  --stage-bg: radial-gradient(circle at 20% 12%, #ffffff 0%, #f3f6fa 60%, #e7edf5 100%);
+  --stage-tint: rgba(243, 246, 250, 0.90);
+  --frame-bg: rgba(248, 250, 253, 0.94);
+  --frame-border: rgba(15, 23, 42, 0.12);
+  --frame-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --frame-blur: blur(16px);
+
+  --shadow-card: 0 8px 24px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --btn-primary-fg: #ffffff;
+  color-scheme: light;
+}
+
+/* Preset 5: Swiss Optical Deck (Machined gunmetal + crosshair + optical segments) */
+:root[data-theme="swiss-optical"] {
+  --bg-rgb: 13, 15, 19;
+  --panel-rgb: 26, 30, 37;
+  --panel-2-rgb: 19, 22, 28;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --specular: rgba(255, 255, 255, 0.08);
+
+  --text: #eef2f6;
+  --text-soft: #d5dde7;
+  --muted: #8b95a5;
+  --text-dim: #5e6775;
+
+  --accent-2: #38bdf8;
+  --ok: #10b981;
+  --warn: #f59e0b;
+  --ambient-a: rgba(255, 90, 31, 0.07);
+  --ambient-b: rgba(56, 189, 248, 0.06);
+
+  --stage-bg: radial-gradient(circle at 18% 14%, #1f242c 0%, #0d0f13 58%, #07080a 100%);
+  --stage-tint: rgba(13, 15, 19, 0.86);
+  --frame-bg: linear-gradient(180deg, #171a1f 0%, #111317 100%);
+  --frame-border: rgba(255, 255, 255, 0.14);
+  --frame-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --frame-blur: none;
+
+  --panel-bg: linear-gradient(180deg, #1d2128 0%, #171a20 100%);
+  --panel-recess: #0c0e11;
+  --panel-border: rgba(255, 255, 255, 0.09);
+  --panel-highlight: rgba(255, 255, 255, 0.08);
+  --panel-blur: none;
+
+  --radius-sm: 5px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --panel-radius: 6px;
+
+  --log-bg: #0c0e11;
+  --log-text: #dbe4f0;
+  --btn-primary-fg: #ffffff;
+  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color-scheme: dark;
+}
+
+/* Preset 6: Liquid Mercury Glass (VisionOS prism glass refracting Stage Layer 0) */
+:root[data-theme="liquid-mercury"] {
+  --bg-rgb: 11, 17, 30;
+  --panel-rgb: 26, 40, 66;
+  --panel-2-rgb: 38, 56, 88;
+  --border: rgba(255, 255, 255, 0.20);
+  --border-strong: rgba(255, 255, 255, 0.40);
+  --specular: rgba(255, 255, 255, 0.34);
+
+  --text: #f4f8ff;
+  --text-soft: #d7e5fb;
+  --muted: #b6c8e4;
+  --text-dim: #7f95b8;
+
+  --accent-2: #c084fc;
+  --ok: #5eead4;
+  --warn: #fcd34d;
+  --ambient-a: rgba(125, 211, 252, 0.16);
+  --ambient-b: rgba(192, 132, 252, 0.14);
+
+  --stage-bg: radial-gradient(circle at 20% 20%, #15243b 0%, #0b111e 55%, #070911 100%);
+  --stage-tint: rgba(11, 17, 30, 0.84);
+  --frame-bg: linear-gradient(145deg, rgba(255, 255, 255, 0.14) 0%, rgba(160, 195, 240, 0.06) 48%, rgba(20, 32, 54, 0.38) 100%);
+  --frame-border: rgba(255, 255, 255, 0.28);
+  --frame-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.45), inset 0 -1px 1px rgba(255, 255, 255, 0.10);
+  --frame-blur: blur(var(--glass-blur, 28px)) saturate(165%);
+
+  --panel-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.04) 100%);
+  --panel-recess: rgba(6, 12, 24, 0.44);
+  --panel-border: rgba(255, 255, 255, 0.20);
+  --panel-highlight: rgba(255, 255, 255, 0.34);
+  --panel-blur: blur(var(--glass-blur, 28px)) saturate(165%);
+
+  --radius-sm: 12px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --panel-radius: 18px;
+
+  --log-bg: rgba(6, 12, 24, 0.48);
+  --log-text: #e2eeff;
+  --btn-primary-fg: #091322;
+  --shadow-card: 0 10px 28px rgba(3, 10, 28, 0.36), inset 0 1px 1px rgba(255, 255, 255, 0.36);
+  color-scheme: dark;
+}
+
+/* Preset 7: Studio Hardware Console (Brushed rack + hex screws + warm champagne OLED) */
+:root[data-theme="studio-console"] {
+  --bg-rgb: 19, 19, 22;
+  --panel-rgb: 38, 38, 43;
+  --panel-2-rgb: 30, 30, 34;
+  --border: rgba(255, 232, 185, 0.12);
+  --border-strong: rgba(255, 232, 185, 0.28);
+  --specular: rgba(255, 245, 220, 0.10);
+
+  --text: #f4efe6;
+  --text-soft: #dad2c5;
+  --muted: #a69f93;
+  --text-dim: #736d63;
+
+  --accent-2: #34d399;
+  --ok: #34d399;
+  --warn: #f59e0b;
+  --ambient-a: rgba(230, 179, 90, 0.10);
+  --ambient-b: rgba(52, 211, 153, 0.06);
+
+  --stage-bg:
+    repeating-linear-gradient(180deg, rgba(255, 255, 255, 0.012) 0px, rgba(255, 255, 255, 0.012) 1px, transparent 1px, transparent 3px),
+    radial-gradient(circle at 50% 0%, #24211c 0%, #111113 62%, #09090b 100%);
+  --stage-tint: rgba(19, 19, 22, 0.88);
+  --frame-bg: linear-gradient(180deg, #252528 0%, #18181b 50%, #141416 100%);
+  --frame-border: rgba(255, 232, 185, 0.16);
+  --frame-shadow: inset 0 1px 0 rgba(255, 245, 220, 0.14), inset 0 -2px 0 rgba(0, 0, 0, 0.65);
+  --frame-blur: none;
+
+  --panel-bg: linear-gradient(180deg, #2b2b30 0%, #202024 100%);
+  --panel-recess: #0b0d0c;
+  --panel-border: rgba(255, 232, 185, 0.11);
+  --panel-highlight: rgba(255, 245, 220, 0.10);
+  --panel-blur: none;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --panel-radius: 8px;
+
+  --log-bg: #0b0d0c;
+  --log-text: #dbe8e0;
+  --btn-primary-fg: #171208;
+  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 245, 220, 0.10);
+  color-scheme: dark;
+}
+
+/* Preset 8: Ceramic Architectural (Braun warm bone porcelain + acoustic grille) */
+:root[data-theme="ceramic-arch"] {
+  --bg-rgb: 237, 233, 224;
+  --panel-rgb: 252, 250, 246;
+  --panel-2-rgb: 243, 239, 231;
+  --border: rgba(24, 20, 14, 0.10);
+  --border-strong: rgba(24, 20, 14, 0.22);
+  --specular: #ffffff;
+
+  --text: #18181b;
+  --text-soft: #3f3d38;
+  --muted: #5b5953;
+  --text-dim: #8a867e;
+
+  --accent-2: #2563eb;
+  --ok: #059669;
+  --warn: #d97706;
+  --ambient-a: rgba(234, 88, 12, 0.06);
+  --ambient-b: rgba(37, 99, 235, 0.05);
+
+  --stage-bg: radial-gradient(circle at 20% 10%, #f7f4ed 0%, #eae5dc 58%, #ded8cd 100%);
+  --stage-tint: rgba(237, 233, 224, 0.92);
+  --frame-bg: linear-gradient(180deg, rgba(252, 250, 246, 0.94) 0%, rgba(242, 238, 230, 0.92) 100%);
+  --frame-border: rgba(24, 20, 14, 0.12);
+  --frame-shadow: inset 0 1px 0 #ffffff;
+  --frame-blur: blur(18px);
+
+  --panel-bg: linear-gradient(180deg, #ffffff 0%, #f7f4ee 100%);
+  --panel-recess: #ece7dd;
+  --panel-border: rgba(24, 20, 14, 0.10);
+  --panel-highlight: #ffffff;
+  --panel-blur: blur(18px);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --panel-radius: 12px;
+
+  --log-bg: #17181b;
+  --log-text: #e4e4e7;
+  --btn-primary-fg: #ffffff;
+  --shadow-card: 0 6px 20px rgba(24, 20, 14, 0.06), 0 1px 3px rgba(24, 20, 14, 0.04), inset 0 1px 0 #ffffff;
+  color-scheme: light;
+}
+
+:root[data-motion="subtle"] {
+  --dur-fast: 110ms;
+  --dur-mid: 170ms;
+}
+
+:root[data-motion="reduced"] {
+  --dur-fast: 0ms;
+  --dur-mid: 0ms;
+}
+
+:root[data-material="mica"],
+:root[data-material="acrylic"],
+:root[data-material="tabbed"] {
+  --shell-alpha: calc(max(var(--glass-alpha), 0.45) * 0.72);
+}
+
+:root[data-material="solid"] {
+  --shell-alpha: 1;
+}

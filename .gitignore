@@ -1,0 +1,18 @@
+node_modules/
+dist/
+.vite/
+coverage/
+src-tauri/target/
+
+# Local runtime configuration & binaries
+gateway.yaml
+*.exe
+*.lnk
+*.log
+.env
+.env.*
+.tmp-test/
+
+# OS metadata
+.DS_Store
+Thumbs.db

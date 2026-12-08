@@ -1,0 +1,85 @@
+# TensorPortal Native Gateway — Example Configuration
+# Copy this file to `gateway.yaml` next to the executable (or configure the path in Settings).
+
+healthCheckTimeout: 300
+globalTTL: 600
+unloadTimeout: 25
+startPort: 18201
+sendLoadingState: false
+includeAliasesInList: true
+maxRequestBodyMB: 384
+logLevel: info
+
+macros:
+  llama_server: "./runtime/llama.cpp/llama-server"
+
+models:
+  "Qwen2.5-14B-Instruct":
+    name: "Qwen/Qwen2.5-14B-Instruct-GGUF"
+    description: "General chat and coding (32K context)"
+    aliases:
+      - "qwen2.5-14b"
+    capabilities:
+      context: 32768
+      in: ["text"]
+      out: ["text"]
+      tools: true
+    metadata:
+      context_window: 32768
+      max_output_tokens: 8192
+      engine: "llama.cpp"
+      quantization: "Q4_K_M"
+      kv_cache: "q8_0"
+      concurrency: 4
+    env:
+      - "CUDA_VISIBLE_DEVICES=0"
+    cmd: |
+      "${llama_server}"
+      -m "./models/qwen2.5-14b-instruct-q4_k_m.gguf"
+      --host 127.0.0.1
+      --port ${PORT}
+      --ctx-size 32768
+      --parallel 4
+      --flash-attn
+      --cache-type-k q8_0
+      --cache-type-v q8_0
+      --n-gpu-layers 99
+    checkEndpoint: "/health"
+    ttl: 900
+
+  "BGE-M3-Embedding":
+    name: "BAAI/bge-m3"
+    description: "Multilingual text embeddings"
+    capabilities:
+      context: 8192
+      in: ["text"]
+      out: ["embedding"]
+    metadata:
+      context_window: 8192
+      engine: "llama.cpp"
+      quantization: "F16"
+    cmd: |
+      "${llama_server}"
+      -m "./models/bge-m3-f16.gguf"
+      --host 127.0.0.1
+      --port ${PORT}
+      --embedding
+      --ctx-size 8192
+    checkEndpoint: "/health"
+    ttl: 600
+
+  # Example external/already-running backend proxy entry (no managed child process):
+  # "External-vLLM":
+  #   name: "org/example-model"
+  #   description: "Proxied to an existing local OpenAI-compatible server"
+  #   proxy: "http://127.0.0.1:8000"
+  #   useModelName: "example-model"
+  #   checkEndpoint: "/health"
+
+groups:
+  gpu-exclusive:
+    swap: true
+    exclusive: true
+    persistent: false
+    members:
+      - "Qwen2.5-14B-Instruct"

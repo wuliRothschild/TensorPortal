@@ -1,0 +1,13 @@
+TensorPortal
+Copyright 2026 wuliRothschild
+
+This product is licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0).
+
+Acknowledgments
+---------------
+TensorPortal's YAML model-swapping workflow, macro conventions, and system-tray
+desktop UX were inspired by:
+
+- llama-swap (https://github.com/mostlygeek/llama-swap, MIT License)
+- llama-swap-tray
