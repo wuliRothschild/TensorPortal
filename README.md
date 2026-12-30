@@ -64,7 +64,7 @@ Powered by **Tauri 2**, an embedded **Rust (`axum`) native gateway**, and a **Vu
 ### Option 1: Prebuilt Binary (Windows x64)
 
 1. Download `TensorPortal-v0.1.0-windows-x64.exe` from the [Releases](https://github.com/wuliRothschild/TensorPortal/releases/tag/v0.1.0) page.
-2. Place it in a dedicated directory alongside a `gateway.yaml` copied and adapted from [`gateway.example.yaml`](gateway.example.yaml).
+2. Place it in a dedicated directory alongside `engines.yaml` (from [`engines.example.yaml`](engines.example.yaml)) and `gateway.yaml` (from [`gateway.example.yaml`](gateway.example.yaml)).
 3. Launch the executable. Point any OpenAI- or Anthropic-compatible client to `http://127.0.0.1:8848` (API key can be any non-empty placeholder).
 
 ### Option 2: Build from Source
@@ -74,6 +74,7 @@ Powered by **Tauri 2**, an embedded **Rust (`axum`) native gateway**, and a **Vu
 ```bash
 git clone https://github.com/wuliRothschild/TensorPortal.git
 cd TensorPortal
+cp engines.example.yaml engines.yaml   # declare your local or external engines
 cp gateway.example.yaml gateway.yaml   # edit paths to your local engines & weights
 pnpm install
 
@@ -83,21 +84,21 @@ pnpm tauri dev
 # Frontend-only browser preview (mock telemetry & sample models)
 pnpm dev
 
-# Production release build
-pnpm build
-cargo build --release --manifest-path src-tauri/Cargo.toml
+# Production release build (embeds frontend dist/ via Tauri custom-protocol)
+pnpm tauri build --no-bundle
 ```
 
 ## Configuration
 
 - `tensorportal.config.json`: default gateway `configPath` (`gateway.yaml`) and `listenAddr` (`127.0.0.1:8848`).
-- `gateway.yaml`: defines global timeouts/TTL, reusable `macros`, `models` (managed `cmd` or external `proxy`), and exclusive swapping `groups`. See [`gateway.example.yaml`](gateway.example.yaml) for a full template.
+- `engines.yaml`: declarative zero-hardcoding engine registry (`discovery` rules, `configStyle`, `cmdTemplate`, `capabilities`). Editable via YAML or the Extensions UI without recompiling. See [`engines.example.yaml`](engines.example.yaml).
+- `gateway.yaml`: defines global timeouts/TTL, reusable `macros`, `models` (each explicitly bound via `engine: <id>` to a managed `cmd` or external `proxy`), and exclusive swapping `groups`. See [`gateway.example.yaml`](gateway.example.yaml).
 
 ## Gateway Endpoints
 
 | Category | Endpoints |
 | --- | --- |
-| Status & Control | `GET /health`, `GET /api/version`, `GET /running`, `POST /api/config/reload`, `POST /api/models/unload`, `POST /api/models/unload/{model}` |
+| Status & Control | `GET /health`, `GET /api/version`, `GET /api/engines`, `GET /running`, `POST /api/config/reload`, `POST /api/models/unload`, `POST /api/models/unload/{model}` |
 | Telemetry & Logs | `GET /api/hardware`, `GET /api/performance`, `GET /api/metrics/stats`, `GET /api/metrics/activity`, `GET /api/events/logs` (SSE) |
 | OpenAI-Compatible | `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/completions`, `POST /v1/responses`, `POST /v1/embeddings` |
 | Anthropic-Compatible | `POST /v1/messages`, `POST /v1/messages/count_tokens` |

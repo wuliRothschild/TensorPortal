@@ -83,6 +83,7 @@ const selectedEngineId = ref("");
 function emptyDraft(): ModelYamlDraft {
   return {
     id: "",
+    engine: "",
     name: "",
     description: "",
     capabilities: { context: 0, in: ["text"], out: ["text"], tools: false },
@@ -140,6 +141,10 @@ function addCustomEffort() {
 const selectedEngine = computed<BackendEngine | null>(
   () => props.engines.find((e) => e.id === selectedEngineId.value) || null
 );
+
+watch(selectedEngineId, (id) => {
+  draft.value.engine = id || "";
+});
 
 const externalEngines = computed(() => props.engines.filter((e) => e.integrationMode === "external-port"));
 
@@ -205,36 +210,7 @@ async function refreshJsonList() {
 
 async function loadJsonConfig(path: string) {
   const target = (path || "").trim();
-  if (!target) return;
-  if (!isTauriRuntime) {
-    jsonValue.value = {
-      exe: "./runtime/llama.cpp/llama-server",
-      cwd: "./runtime",
-      tokenizer: "auto",
-      model_name: draft.value.name || draft.value.id || "local-model",
-      fit_max_tokens: 8192,
-      vision: { enabled: false, mmproj: "" },
-      env: { CUDA_VISIBLE_DEVICES: "0" },
-      lib_dirs: [],
-      idle_unload_s: 900,
-      parallel: 1,
-      gpu: { layers: 99, split_mode: "layer" },
-      args: [
-        "--ctx-size",
-        "262144",
-        "--flash-attn",
-        "--cache-type-k",
-        "q8_0",
-        "--n-gpu-layers",
-        "99",
-      ],
-    };
-    jsonRawText.value = JSON.stringify(jsonValue.value, null, 1);
-    jsonDirty.value = false;
-    jsonError.value = "";
-    refreshArgRows();
-    return;
-  }
+  if (!target || !isTauriRuntime) return;
   jsonLoading.value = true;
   jsonError.value = "";
   try {
@@ -366,19 +342,7 @@ async function introspectEngine() {
   cliFlags.value = [];
   cliVersionText.value = "";
   cliError.value = "";
-  if (!e) return;
-  if (!isTauriRuntime) {
-    cliFlags.value = [
-      { flag: "--ctx-size", shortFlag: "-c", valueHint: "N", choices: [], isBoolean: false, defaultValue: "262144", section: "采样与上下文", description: "上下文长度" },
-      { flag: "--flash-attn", shortFlag: null, valueHint: null, choices: ["on", "off", "auto"], isBoolean: false, defaultValue: "auto", section: "性能", description: "Flash Attention 策略" },
-      { flag: "--n-gpu-layers", shortFlag: "-ngl", valueHint: "N", choices: [], isBoolean: false, defaultValue: "99", section: "GPU 卸载", description: "卸载到 GPU 的层数" },
-      { flag: "--cache-type-k", shortFlag: null, valueHint: "TYPE", choices: ["f16", "q8_0", "q4_0"], isBoolean: false, defaultValue: "f16", section: "KV Cache", description: "K 缓存量化类型" },
-      { flag: "--threads", shortFlag: "-t", valueHint: "N", choices: [], isBoolean: false, defaultValue: "8", section: "性能", description: "线程数" },
-      { flag: "--verbose", shortFlag: "-v", valueHint: null, choices: [], isBoolean: true, defaultValue: null, section: "日志", description: "详细日志" },
-    ];
-    cliVersionText.value = `${e.name} ${e.version}（预览模式示例帮助）`;
-    return;
-  }
+  if (!e || !isTauriRuntime) return;
   cliLoading.value = true;
   try {
     const res = await bridge.introspectEngineCli(
@@ -459,66 +423,32 @@ function applyEngineEnvDefaults() {
 }
 
 function pickProxyEngine(e: BackendEngine) {
+  selectedEngineId.value = e.id;
+  draft.value.engine = e.id;
   draft.value.integrationMode = "proxy";
   draft.value.proxy = e.baseUrl || "";
   if (!draft.value.metadata.engine) draft.value.metadata.engine = [e.name, e.version].filter(Boolean).join(" ");
 }
 
 /* ------------------------------- lifecycle ------------------------------ */
-const MOCK_YAML = `# TensorPortal · native gateway.yaml (browser preview mock)
-# ============================================================================
-macros:
-  llama_server: "./runtime/llama.cpp/llama-server"
-
-# ============================== models ======================================
-models:
-  "Qwen2.5-14B-Instruct":
-    name: "Qwen/Qwen2.5-14B-Instruct-GGUF"
-    description: "llama.cpp-32K-chat"
-    capabilities:
-      context: 32768
-      in: ["text"]
-      out: ["text"]
-      tools: true
-    metadata:
-      context_window: 32768
-      max_output_tokens: 8192
-      engine: "llama.cpp"
-      quantization: "Q4_K_M"
-      kv_cache: "q8_0"
-      vision_residency: "none"
-      concurrency: 4
-      custom_quantized: false
-    env:
-      - "CUDA_VISIBLE_DEVICES=0"
-    cmd: |
-      "\${llama_server}"
-      -m "./models/qwen2.5-14b-instruct-q4_k_m.gguf"
-      --port \${PORT}
-      --ctx-size 32768
-    checkEndpoint: "/health"
-    ttl: 900
-
-groups:
-  gpu-exclusive:
-    swap: true
-    exclusive: true
-    members:
-      - "Qwen2.5-14B-Instruct"
-`;
-
-function guessEngine(): void {
+function syncSelectedEngine(): void {
+  if (draft.value.engine && props.engines.some((e) => e.id === draft.value.engine)) {
+    selectedEngineId.value = draft.value.engine;
+    return;
+  }
   const metaEngine = String(draft.value.metadata?.engine ?? "").toLowerCase();
   const cmd = (draft.value.cmd || "").toLowerCase();
   const match = props.engines.find((e) => {
+    const id = (e.id || "").toLowerCase();
     const name = (e.name || "").toLowerCase();
     const family = (e.engineFamily || "").toLowerCase();
     const exe = (e.executablePath || "").toLowerCase();
-    if (metaEngine && (metaEngine.includes(name) || (family && metaEngine.includes(family)))) return true;
+    if (metaEngine && (metaEngine.includes(id) || metaEngine.includes(name) || (family && metaEngine.includes(family)))) return true;
     if (exe && cmd.includes(exe)) return true;
     return false;
   });
   selectedEngineId.value = match?.id || props.presetEngine?.id || props.engines[0]?.id || "";
+  draft.value.engine = selectedEngineId.value;
 }
 
 async function init() {
@@ -538,7 +468,7 @@ async function init() {
   flagPickerMode.value = "none";
   originalId.value = "";
 
-  let yamlText = MOCK_YAML;
+  let yamlText = "models: {}\n";
   if (isTauriRuntime) {
     try {
       const payload = await bridge.readGatewayYaml();
@@ -566,6 +496,7 @@ async function init() {
   } else {
     const base = emptyDraft();
     if (props.presetEngine) {
+      base.engine = props.presetEngine.id;
       base.metadata.engine = [props.presetEngine.name, props.presetEngine.version].filter(Boolean).join(" ");
       base.checkEndpoint = props.presetEngine.defaultCheckEndpoint || "";
       base.cmd = props.presetEngine.cmdTemplate || "";
@@ -578,7 +509,7 @@ async function init() {
   }
 
   parseDescriptionIntoHelper();
-  guessEngine();
+  syncSelectedEngine();
   await refreshJsonList();
 
   const detectedPath = detectJsonConfigPathFromCmd(draft.value.cmd);
@@ -606,7 +537,7 @@ watch(
 watch(
   () => props.presetEngine?.id,
   () => {
-    if (props.open) guessEngine();
+    if (props.open) syncSelectedEngine();
   }
 );
 
@@ -642,6 +573,7 @@ function validateDraft(): string {
   const id = draft.value.id.trim();
   if (!id) return "模型 ID 不能为空";
   if (/\s/.test(id)) return "模型 ID 不能包含空格";
+  if (!draft.value.engine.trim()) return "必须选择并绑定一个已注册的后端引擎 (engine)";
   if (draft.value.integrationMode === "cmd" && !draft.value.cmd.trim()) {
     return "受管本地进程模式必须填写启动命令 cmd（可切换到外部端口代理模式）";
   }
@@ -858,11 +790,11 @@ const modeLabel = computed(() => {
                 <div class="grid-2">
                   <div class="field">
                     <div class="field-label">模型 ID（网关路由键）</div>
-                    <input v-model="draft.id" class="input-box mono" placeholder="例如 Qwen2.5-14B-Instruct" />
+                    <input v-model="draft.id" class="input-box mono" placeholder="例如 my-local-model" />
                   </div>
                   <div class="field">
                     <div class="field-label">模型仓库 / 名称</div>
-                    <input v-model="draft.name" class="input-box mono" placeholder="Qwen/Qwen2.5-14B-Instruct-GGUF" />
+                    <input v-model="draft.name" class="input-box mono" placeholder="org/model-repo" />
                   </div>
                 </div>
 
@@ -1109,7 +1041,7 @@ const modeLabel = computed(() => {
                     v-model="jsonPath"
                     class="input-box mono"
                     style="margin-top: 8px"
-                    placeholder="./configs/model.json"
+                    placeholder="./runtime/engines/model.json"
                     @change="loadJsonConfig(jsonPath)"
                   />
                   <div v-if="jsonError" class="modal-error" style="margin-top: 8px">
@@ -1291,7 +1223,7 @@ const modeLabel = computed(() => {
                       class="textarea-box mono"
                       rows="7"
                       :disabled="draft.integrationMode === 'proxy'"
-                      placeholder='"./runtime/llama-server" -m "./models/model.gguf" --port ${PORT}'
+                      placeholder='"./runtime/engines/llama-server" --config "./runtime/engines/model.json"'
                     ></textarea>
                     <div v-if="draft.integrationMode === 'proxy'" class="muted" style="font-size: 11px; margin-top: 4px">
                       当前为外部端口代理模式，cmd 会被移除。切换回受管模式后可编辑。

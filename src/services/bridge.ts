@@ -7,6 +7,7 @@ import type {
   AutostartResult,
   BackendEngine,
   CapabilityVerificationResult,
+  EngineCapability,
   EngineIntrospectionResult,
   EngineProbeReport,
   GatewayStatus,
@@ -14,6 +15,7 @@ import type {
   JsonConfigPayload,
   ProbeResult,
   ResolvedGatewayPaths,
+  UnifiedEngineInfo,
   WindowMaterial,
 } from "../types";
 
@@ -48,15 +50,22 @@ export const bridge = {
       body,
       timeoutSecs: timeoutSecs ?? null,
     }),
-  transcribeAudioScript: (scriptPath: string, audioPath: string) =>
-    invoke<string>("transcribe_audio_script", { scriptPath, audioPath }),
-  transcribeAudioHttp: (endpointUrl: string, audioPath: string, model: string) =>
-    invoke<string>("transcribe_audio_http", { endpointUrl, audioPath, model }),
 
   /* ------------------------------------------------------------------
-   * Engine Hub: discovery, CLI introspection, capability verification
+   * Unified Engine Registry (live SSOT + overrides + introspection)
    * ----------------------------------------------------------------*/
-  discoverLocalEngines: () => invoke<BackendEngine[]>("discover_local_engines"),
+  listUnifiedEngines: () => invoke<UnifiedEngineInfo[]>("list_unified_engines"),
+  setEngineEnabled: (engineId: string, enabled: boolean) =>
+    invoke<UnifiedEngineInfo[]>("set_engine_enabled", { engineId, enabled }),
+  saveEngineCapabilities: (engineId: string, capabilities: EngineCapability[]) =>
+    invoke<UnifiedEngineInfo[]>("save_engine_capabilities", { engineId, capabilities }),
+  saveEngineNotes: (engineId: string, notes: string) =>
+    invoke<UnifiedEngineInfo[]>("save_engine_notes", { engineId, notes }),
+  upsertEngine: (engine: BackendEngine) =>
+    invoke<UnifiedEngineInfo[]>("upsert_engine", { engine }),
+  removeEngine: (engineId: string) =>
+    invoke<UnifiedEngineInfo[]>("remove_engine", { engineId }),
+
   probeEngineAndCapabilities: (engine: BackendEngine) =>
     invoke<EngineProbeReport>("probe_engine_and_capabilities", { engine }),
   introspectEngineCli: (
@@ -133,29 +142,6 @@ export const bridge = {
       multiple: false,
       title: "选择背景壁纸图片",
       filters: [{ name: "图片文件", extensions: ["png", "jpg", "jpeg", "webp", "bmp"] }],
-    });
-    return typeof picked === "string" ? picked : null;
-  },
-
-  pickAudioFile: async (): Promise<string | null> => {
-    const picked = await open({
-      multiple: false,
-      title: "选择待识别音频或视频文件",
-      filters: [
-        {
-          name: "音视频文件",
-          extensions: ["wav", "mp3", "m4a", "flac", "ogg", "opus", "aac", "mp4", "mkv", "webm"],
-        },
-      ],
-    });
-    return typeof picked === "string" ? picked : null;
-  },
-
-  pickExecutableOrFile: async (title: string, extensions: string[]): Promise<string | null> => {
-    const picked = await open({
-      multiple: false,
-      title,
-      filters: [{ name: "目标文件", extensions }],
     });
     return typeof picked === "string" ? picked : null;
   },

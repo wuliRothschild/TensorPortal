@@ -1,9 +1,79 @@
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use tauri::window::{Effect, EffectState, EffectsBuilder};
 use tauri::WebviewWindow;
+
+static SETTINGS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn settings_lock() -> &'static Mutex<()> {
+    SETTINGS_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Atomically writes UTF-8 text to `path` without ever deleting the target prior to replacement.
+/// Uses a unique PID+sequence temp file in the same directory and Win32 `MoveFileExW`
+/// (`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`) on Windows.
+pub fn atomic_write_text(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let fname = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "config".to_string());
+    let tmp = path.with_file_name(format!(".{fname}.{pid}.{seq}.tmp"));
+
+    if let Err(e) = fs::write(&tmp, content) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入临时文件失败: {e}"));
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let src_w: Vec<u16> = tmp
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst_w: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let ok = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("原子替换文件失败 ({}): {err}", path.display()));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Err(e) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("原子替换文件失败 ({}): {e}", path.display()));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -28,16 +98,16 @@ impl Default for GatewaySettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppearanceSettings {
-    pub theme: String,        // obsidian | liquid-glass | aurora | daylight | swiss-optical | liquid-mercury | studio-console | ceramic-arch
-    pub material: String,     // solid | mica | acrylic | tabbed
-    pub accent_color: String, // hex
-    pub glass_opacity: f32,   // 0.25 .. 0.96
-    pub blur_px: u32,         // 0 .. 40
+    pub theme: String,
+    pub material: String,
+    pub accent_color: String,
+    pub glass_opacity: f64,
+    pub blur_px: u32,
     pub wallpaper_path: String,
-    pub wallpaper_opacity: f32, // 0.05 .. 0.85
-    pub wallpaper_blur: u32,    // 0 .. 32
+    pub wallpaper_opacity: f64,
+    pub wallpaper_blur: u32,
     pub art_backdrop: bool,
-    pub motion_level: String,   // rich | subtle | reduced
+    pub motion_level: String,
     pub compact_density: bool,
 }
 
@@ -47,8 +117,8 @@ impl Default for AppearanceSettings {
             theme: "obsidian".to_string(),
             material: "solid".to_string(),
             accent_color: "#38BDF8".to_string(),
-            glass_opacity: 0.72,
-            blur_px: 20,
+            glass_opacity: 0.86,
+            blur_px: 18,
             wallpaper_path: String::new(),
             wallpaper_opacity: 0.28,
             wallpaper_blur: 10,
@@ -56,6 +126,55 @@ impl Default for AppearanceSettings {
             motion_level: "rich".to_string(),
             compact_density: false,
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VersionPartSpec {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// `"exe-cli"` | `"text-file"` | `"json-field"` | `"dir-semver"`
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pointer: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub semver: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EngineDiscoverySpec {
+    /// Relative directory name or single-segment `*` glob under `<workspace>/runtime/` (e.g. `"basalt-ada"`, `"llama-b*"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir_glob: String,
+    /// Ordered relative candidate paths for the primary executable (single-segment `*` supported).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exe_candidates: Vec<String>,
+    /// Ordered relative candidate paths for an optional launcher/server script wrapper.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrapper_candidates: Vec<String>,
+    /// Optional relative config directory inside the engine root.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub config_dir: String,
+    /// Declarative version extraction parts joined by `" · "`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_parts: Vec<VersionPartSpec>,
+}
+
+impl EngineDiscoverySpec {
+    pub fn is_empty(&self) -> bool {
+        self.dir_glob.trim().is_empty()
+            && self.exe_candidates.is_empty()
+            && self.wrapper_candidates.is_empty()
+            && self.config_dir.trim().is_empty()
+            && self.version_parts.is_empty()
     }
 }
 
@@ -68,10 +187,18 @@ pub struct EngineCapability {
     pub endpoint_path: String,
     pub probe_method: String,
     pub probe_payload: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirmed: bool,
+    #[serde(default, skip_serializing_if = "is_unknown_status")]
     pub status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub evidence: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_checked_at: String,
+}
+
+fn is_unknown_status(s: &str) -> bool {
+    s.is_empty() || s == "unknown"
 }
 
 impl Default for EngineCapability {
@@ -91,29 +218,52 @@ impl Default for EngineCapability {
     }
 }
 
+/// Machine-local probe verification evidence persisted in `%APPDATA%\TensorPortal\settings.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CapabilityProbeRecord {
+    pub id: String,
+    pub confirmed: bool,
+    pub status: String,
+    pub evidence: String,
+    pub last_checked_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackendEngine {
     pub id: String,
     pub name: String,
     pub engine_family: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub version: String,
     pub integration_mode: String,
     pub config_style: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<EngineDiscoverySpec>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub executable_path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wrapper_script_path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub working_dir: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub config_dir: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_url: String,
     pub health_path: String,
     pub models_path: String,
     pub help_flag: String,
     pub version_flag: String,
     pub default_check_endpoint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cmd_template: String,
-    pub env_defaults: std::collections::HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub env_defaults: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<EngineCapability>,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
 }
 
@@ -124,8 +274,9 @@ impl Default for BackendEngine {
             name: String::new(),
             engine_family: "Custom".to_string(),
             version: String::new(),
-            integration_mode: "managed-process".to_string(),
-            config_style: "cli-args".to_string(),
+            integration_mode: "external-port".to_string(),
+            config_style: "external-api".to_string(),
+            discovery: None,
             executable_path: String::new(),
             wrapper_script_path: String::new(),
             working_dir: String::new(),
@@ -135,9 +286,9 @@ impl Default for BackendEngine {
             models_path: "/v1/models".to_string(),
             help_flag: "--help".to_string(),
             version_flag: "--version".to_string(),
-            default_check_endpoint: String::new(),
+            default_check_endpoint: "/v1/models".to_string(),
             cmd_template: String::new(),
-            env_defaults: std::collections::HashMap::new(),
+            env_defaults: HashMap::new(),
             capabilities: Vec::new(),
             enabled: true,
             notes: String::new(),
@@ -145,39 +296,84 @@ impl Default for BackendEngine {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Legacy v1/v2 `settings.json` fields kept solely for one-way migration into `engines.yaml` + `probeEvidence`.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct LegacyEngineOverride {
+    enabled: Option<bool>,
+    notes: Option<String>,
+    capabilities: Vec<EngineCapability>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LegacyEngineMigration {
+    pub external_engines: Vec<BackendEngine>,
+    pub enabled_overrides: HashMap<String, bool>,
+    pub notes_overrides: HashMap<String, String>,
+}
+
+/// Clean v3 application settings persisted to `%APPDATA%\TensorPortal\settings.json`.
+/// Engine definitions live SOLELY in portable `engines.yaml` (sibling of `gateway.yaml`).
+/// `settings.json` persists ONLY gateway pointer, UI appearance, and machine-local probe evidence.
+#[derive(Debug, Clone, Default)]
 pub struct AppSettings {
     pub gateway: GatewaySettings,
     pub appearance: AppearanceSettings,
-    pub engines: Vec<BackendEngine>,
+    pub probe_evidence: HashMap<String, Vec<CapabilityProbeRecord>>,
+    pub pending_legacy_migration: Option<LegacyEngineMigration>,
 }
 
-impl Default for AppSettings {
-    fn default() -> Self {
-        let mut settings = Self {
-            gateway: GatewaySettings::default(),
-            appearance: AppearanceSettings::default(),
-            engines: Vec::new(),
-        };
-        apply_portable_defaults(&mut settings);
-        settings.engines = default_engines(&settings);
-        settings
-    }
-}
-
-#[derive(Debug, Deserialize, Default)]
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-struct AppSettingsShadow {
+struct AppSettingsWire {
     gateway: GatewaySettings,
     appearance: AppearanceSettings,
-    engines: Vec<serde_json::Value>,
-    extensions: Vec<serde_json::Value>,
+    probe_evidence: HashMap<String, Vec<CapabilityProbeRecord>>,
+    /// Legacy v2 override map — one-way migration input only, never written back.
+    engine_overrides: HashMap<String, LegacyEngineOverride>,
+    /// Legacy v2 external engine list — one-way migration input only, never written back.
+    external_engines: Vec<BackendEngine>,
+    /// Legacy v1 snapshot array — one-way migration input only, never written back.
+    engines: Vec<BackendEngine>,
 }
 
-fn value_looks_like_engine(value: &serde_json::Value) -> bool {
-    ["engineFamily", "capabilities", "integrationMode", "configStyle"]
-        .iter()
-        .any(|key| value.get(*key).is_some())
+fn extract_probe_records(caps: &[EngineCapability]) -> Vec<CapabilityProbeRecord> {
+    caps.iter()
+        .filter(|c| {
+            !c.id.trim().is_empty()
+                && (c.confirmed
+                    || c.status == "confirmed"
+                    || c.status == "failed"
+                    || c.status == "manual"
+                    || !c.evidence.trim().is_empty())
+        })
+        .map(|c| CapabilityProbeRecord {
+            id: c.id.clone(),
+            confirmed: c.confirmed || c.status == "confirmed",
+            status: if c.status.trim().is_empty() {
+                if c.confirmed {
+                    "confirmed".to_string()
+                } else {
+                    "unknown".to_string()
+                }
+            } else {
+                c.status.clone()
+            },
+            evidence: c.evidence.clone(),
+            last_checked_at: c.last_checked_at.clone(),
+        })
+        .collect()
+}
+
+fn normalize_legacy_id(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("llama-cpp-") || lower == "llama.cpp" {
+        return "llamacpp".to_string();
+    }
+    if lower == "audio.cpp" {
+        return "audiocpp".to_string();
+    }
+    lower
 }
 
 impl<'de> Deserialize<'de> for AppSettings {
@@ -185,26 +381,80 @@ impl<'de> Deserialize<'de> for AppSettings {
     where
         D: serde::Deserializer<'de>,
     {
-        let shadow = AppSettingsShadow::deserialize(deserializer)?;
-        let mut engines: Vec<BackendEngine> = shadow
-            .engines
-            .iter()
-            .filter(|v| value_looks_like_engine(v))
-            .filter_map(|v| serde_json::from_value::<BackendEngine>(v.clone()).ok())
-            .collect();
-        if engines.is_empty() {
-            engines = shadow
-                .extensions
-                .iter()
-                .filter(|v| value_looks_like_engine(v))
-                .filter_map(|v| serde_json::from_value::<BackendEngine>(v.clone()).ok())
-                .collect();
+        let wire = AppSettingsWire::deserialize(deserializer)?;
+        let mut settings = AppSettings {
+            gateway: wire.gateway,
+            appearance: wire.appearance,
+            probe_evidence: wire.probe_evidence,
+            pending_legacy_migration: None,
+        };
+
+        let mut mig = LegacyEngineMigration::default();
+        let mut had_legacy = false;
+
+        if !wire.engine_overrides.is_empty() {
+            had_legacy = true;
+            for (raw_id, ov) in wire.engine_overrides {
+                let key = normalize_legacy_id(&raw_id);
+                if key.is_empty() {
+                    continue;
+                }
+                if let Some(en) = ov.enabled {
+                    mig.enabled_overrides.insert(key.clone(), en);
+                }
+                if let Some(notes) = ov.notes {
+                    if !notes.trim().is_empty() {
+                        mig.notes_overrides.insert(key.clone(), notes);
+                    }
+                }
+                let recs = extract_probe_records(&ov.capabilities);
+                if !recs.is_empty() {
+                    settings.probe_evidence.entry(key).or_insert(recs);
+                }
+            }
         }
-        Ok(AppSettings {
-            gateway: shadow.gateway,
-            appearance: shadow.appearance,
-            engines,
-        })
+
+        if !wire.external_engines.is_empty() {
+            had_legacy = true;
+            for mut ext in wire.external_engines {
+                let key = normalize_legacy_id(&ext.id);
+                if key.is_empty() {
+                    continue;
+                }
+                ext.id = key.clone();
+                let recs = extract_probe_records(&ext.capabilities);
+                if !recs.is_empty() {
+                    settings.probe_evidence.entry(key).or_insert(recs);
+                }
+                mig.external_engines.push(ext);
+            }
+        }
+
+        if !wire.engines.is_empty() {
+            had_legacy = true;
+            for mut legacy in wire.engines {
+                let key = normalize_legacy_id(&legacy.id);
+                if key.is_empty() {
+                    continue;
+                }
+                let recs = extract_probe_records(&legacy.capabilities);
+                if !recs.is_empty() {
+                    settings.probe_evidence.entry(key.clone()).or_insert(recs);
+                }
+                if legacy.integration_mode == "external-port" {
+                    legacy.id = key;
+                    mig.external_engines.push(legacy);
+                } else if !legacy.enabled {
+                    mig.enabled_overrides.insert(key, false);
+                }
+            }
+        }
+
+        if had_legacy {
+            settings.pending_legacy_migration = Some(mig);
+        }
+
+        Ok(settings)
     }
 }
 
@@ -217,7 +467,7 @@ impl Serialize for AppSettings {
         let mut state = serializer.serialize_struct("AppSettings", 3)?;
         state.serialize_field("gateway", &self.gateway)?;
         state.serialize_field("appearance", &self.appearance)?;
-        state.serialize_field("engines", &self.engines)?;
+        state.serialize_field("probeEvidence", &self.probe_evidence)?;
         state.end()
     }
 }
@@ -229,7 +479,6 @@ pub struct ResolvedGatewayPaths {
     pub config_path: String,
     pub listen_addr: String,
     pub config_exists: bool,
-    pub asr_script_path: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -252,16 +501,15 @@ fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
-pub(crate) fn find_relative_upward(rel: &str) -> Option<PathBuf> {
-    let mut cur = exe_dir();
-    for _ in 0..5 {
-        let cand = cur.join(rel);
-        if cand.exists() {
-            return fs::canonicalize(&cand).ok().or(Some(cand));
+fn find_relative_upward(rel: &str) -> Option<PathBuf> {
+    let mut cur = Some(exe_dir());
+    for _ in 0..8 {
+        let dir = cur?;
+        let candidate = dir.join(rel);
+        if candidate.exists() {
+            return Some(candidate);
         }
-        if !cur.pop() {
-            break;
-        }
+        cur = dir.parent().map(|p| p.to_path_buf());
     }
     None
 }
@@ -271,37 +519,35 @@ fn resolve_path_from_base(raw: &str, base: &Path) -> PathBuf {
     if p.is_absolute() {
         p
     } else {
-        let joined = base.join(&p);
-        fs::canonicalize(&joined).unwrap_or(joined)
+        base.join(p)
     }
 }
 
-pub(crate) fn clean_win_verbatim(p: PathBuf) -> String {
+fn clean_win_verbatim(p: PathBuf) -> String {
     let s = p.to_string_lossy().to_string();
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
 }
 
 fn read_portable_config() -> Option<(PathBuf, PortableConfig)> {
-    let mut cur = exe_dir();
+    let mut cur = Some(exe_dir());
     for _ in 0..5 {
-        let cand = cur.join("tensorportal.config.json");
-        if cand.exists() {
-            if let Ok(raw) = fs::read_to_string(&cand) {
-                if let Ok(cfg) = serde_json::from_str::<PortableConfig>(&raw) {
-                    return Some((cur, cfg));
-                }
+        let dir = cur?;
+        let candidate = dir.join("tensorportal.config.json");
+        if candidate.is_file() {
+            let text = fs::read_to_string(&candidate).ok()?;
+            let clean = strip_bom(&text);
+            if let Ok(cfg) = serde_json::from_str::<PortableConfig>(&clean) {
+                return Some((dir, cfg));
             }
         }
-        if !cur.pop() {
-            break;
-        }
+        cur = dir.parent().map(|p| p.to_path_buf());
     }
     None
 }
 
 fn is_legacy_swap_path(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    lower.contains("llama-swap")
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.contains("llama-swap") || lower.ends_with("config.yaml")
 }
 
 fn apply_portable_defaults(settings: &mut AppSettings) {
@@ -309,20 +555,20 @@ fn apply_portable_defaults(settings: &mut AppSettings) {
         settings.gateway.config_path.clear();
     }
 
-    if let Some((base_dir, pcfg)) = read_portable_config() {
+    if let Some((pbase, pcfg)) = read_portable_config() {
         if let Some(gw) = pcfg.gateway {
             if settings.gateway.config_path.trim().is_empty() {
                 if let Some(cp) = gw.config_path {
-                    if !is_legacy_swap_path(&cp) {
+                    if !cp.trim().is_empty() {
                         settings.gateway.config_path =
-                            clean_win_verbatim(resolve_path_from_base(&cp, &base_dir));
+                            clean_win_verbatim(resolve_path_from_base(&cp, &pbase));
                     }
                 }
             }
             if settings.gateway.listen_addr.trim().is_empty() {
-                if let Some(la) = gw.listen_addr {
-                    if !la.trim().is_empty() {
-                        settings.gateway.listen_addr = la;
+                if let Some(addr) = gw.listen_addr {
+                    if !addr.trim().is_empty() {
+                        settings.gateway.listen_addr = addr;
                     }
                 }
             }
@@ -334,10 +580,6 @@ fn apply_portable_defaults(settings: &mut AppSettings) {
             settings.gateway.config_path = clean_win_verbatim(found);
         }
     }
-}
-
-fn default_engines(settings: &AppSettings) -> Vec<BackendEngine> {
-    crate::engines::discover_local_engines_with_settings(settings)
 }
 
 pub fn resolve_workspace_root(settings: &AppSettings) -> Option<PathBuf> {
@@ -368,6 +610,18 @@ pub fn resolve_workspace_root(settings: &AppSettings) -> Option<PathBuf> {
     None
 }
 
+/// Resolves declarative `engines.yaml` strictly as a sibling of the active `gateway.yaml`.
+pub fn resolve_engines_yaml_path(settings: &AppSettings) -> PathBuf {
+    let gw = resolve_gateway_paths(settings);
+    let cfg_path = PathBuf::from(gw.config_path.trim());
+    if let Some(parent) = cfg_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            return parent.join("engines.yaml");
+        }
+    }
+    PathBuf::from(gw.app_dir).join("engines.yaml")
+}
+
 pub fn settings_file_path() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -377,43 +631,28 @@ pub fn settings_file_path() -> PathBuf {
 
 pub fn load_settings_sync() -> AppSettings {
     let path = settings_file_path();
+    let mut had_legacy_fields = false;
     let mut settings = if path.exists() {
         fs::read_to_string(&path)
             .ok()
-            .and_then(|s| serde_json::from_str::<AppSettings>(&strip_bom(&s)).ok())
+            .and_then(|s| {
+                let clean = strip_bom(&s);
+                had_legacy_fields = clean.contains("\"engines\"")
+                    || clean.contains("\"engineOverrides\"")
+                    || clean.contains("\"externalEngines\"");
+                serde_json::from_str::<AppSettings>(&clean).ok()
+            })
             .unwrap_or_default()
     } else {
         AppSettings::default()
     };
 
     apply_portable_defaults(&mut settings);
-    if settings.engines.is_empty() {
-        settings.engines = crate::engines::discover_local_engines_with_settings(&settings);
-    } else {
-        let defaults = crate::engines::discover_local_engines_with_settings(&settings);
-        for engine in settings.engines.iter_mut() {
-            let Some(fresh) = defaults.iter().find(|d| d.id == engine.id) else {
-                continue;
-            };
-            if engine.executable_path.trim().is_empty() && !fresh.executable_path.is_empty() {
-                engine.executable_path = fresh.executable_path.clone();
-            }
-            if engine.wrapper_script_path.trim().is_empty() && !fresh.wrapper_script_path.is_empty() {
-                engine.wrapper_script_path = fresh.wrapper_script_path.clone();
-            }
-            if engine.working_dir.trim().is_empty() && !fresh.working_dir.is_empty() {
-                engine.working_dir = fresh.working_dir.clone();
-            }
-            if engine.config_dir.trim().is_empty() && !fresh.config_dir.is_empty() {
-                engine.config_dir = fresh.config_dir.clone();
-            }
-            if engine.version.trim().is_empty() && !fresh.version.is_empty() {
-                engine.version = fresh.version.clone();
-            }
-            if engine.notes.contains("llama-swap") && !fresh.notes.is_empty() {
-                engine.notes = fresh.notes.clone();
-            }
-        }
+    if let Some(mig) = settings.pending_legacy_migration.take() {
+        crate::engines::discovery::apply_legacy_migration_if_needed(&settings, &mig);
+    }
+    if had_legacy_fields {
+        let _ = save_settings_sync(&settings);
     }
     settings
 }
@@ -424,19 +663,14 @@ pub(crate) fn strip_bom(raw: &str) -> String {
 
 pub fn save_settings_sync(settings: &AppSettings) -> Result<(), String> {
     let path = settings_file_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
-    }
-    let json = serde_json::to_string_pretty(settings).map_err(|e| format!("序列化配置失败: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("写入配置失败: {e}"))?;
-    Ok(())
+    let json =
+        serde_json::to_string_pretty(settings).map_err(|e| format!("序列化配置失败: {e}"))?;
+    atomic_write_text(&path, &format!("{json}\n"))
 }
 
 pub fn resolve_gateway_paths(settings: &AppSettings) -> ResolvedGatewayPaths {
     let base = exe_dir();
-    let cfg_p = if settings.gateway.config_path.trim().is_empty()
-        || is_legacy_swap_path(&settings.gateway.config_path)
-    {
+    let cfg_p = if settings.gateway.config_path.trim().is_empty() {
         if let Some((pbase, pcfg)) = read_portable_config() {
             if let Some(cp) = pcfg.gateway.and_then(|g| g.config_path) {
                 resolve_path_from_base(&cp, &pbase)
@@ -450,10 +684,6 @@ pub fn resolve_gateway_paths(settings: &AppSettings) -> ResolvedGatewayPaths {
         resolve_path_from_base(&settings.gateway.config_path, &base)
     };
 
-    let asr_p = find_relative_upward(r"runtime\stt\qwen3_asr.ps1")
-        .map(clean_win_verbatim)
-        .unwrap_or_default();
-
     let listen = if settings.gateway.listen_addr.trim().is_empty() {
         "127.0.0.1:8848".to_string()
     } else {
@@ -465,7 +695,6 @@ pub fn resolve_gateway_paths(settings: &AppSettings) -> ResolvedGatewayPaths {
         config_exists: !cfg_p.as_os_str().is_empty() && cfg_p.exists(),
         config_path: clean_win_verbatim(cfg_p),
         listen_addr: listen,
-        asr_script_path: asr_p,
     }
 }
 
@@ -494,10 +723,10 @@ pub fn apply_material_to_window(window: &WebviewWindow, material: &str) -> Resul
                     .state(EffectState::Active)
                     .build(),
             )
-            .map_err(|e| format!("设置 Tabbed 云母材质失败: {e}")),
+            .map_err(|e| format!("设置 Tabbed 材质失败: {e}")),
         _ => window
             .set_effects(None)
-            .map_err(|e| format!("重置窗体材质失败: {e}")),
+            .map_err(|e| format!("清除窗口材质失败: {e}")),
     }
 }
 
@@ -508,9 +737,14 @@ pub fn load_settings() -> AppSettings {
 
 #[tauri::command]
 pub fn save_settings(window: WebviewWindow, settings: AppSettings) -> Result<AppSettings, String> {
-    save_settings_sync(&settings)?;
-    let _ = apply_material_to_window(&window, &settings.appearance.material);
-    Ok(settings)
+    let _guard = settings_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut current = load_settings_sync();
+    current.gateway = settings.gateway;
+    current.appearance = settings.appearance;
+    apply_portable_defaults(&mut current);
+    save_settings_sync(&current)?;
+    let _ = apply_material_to_window(&window, &current.appearance.material);
+    Ok(current)
 }
 
 #[tauri::command]
@@ -526,31 +760,31 @@ pub fn apply_window_material(window: WebviewWindow, material: String) -> Result<
 
 #[tauri::command]
 pub fn read_wallpaper_data_url(path: String) -> Result<String, String> {
+    use base64::Engine as _;
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    let p = Path::new(trimmed);
+    let p = PathBuf::from(trimmed);
     if !p.exists() {
-        return Err("壁纸文件不存在".to_string());
+        return Err(format!("壁纸文件不存在: {trimmed}"));
     }
-    let meta = fs::metadata(p).map_err(|e| format!("读取壁纸信息失败: {e}"))?;
-    if meta.len() > 25 * 1024 * 1024 {
-        return Err("壁纸图片超过 25 MB，请选用更轻量的图片".to_string());
+    let meta = fs::metadata(&p).map_err(|e| format!("读取壁纸元信息失败: {e}"))?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err("壁纸图片超过 20 MB 限制，请压缩后再试".to_string());
     }
+    let bytes = fs::read(&p).map_err(|e| format!("读取壁纸文件失败: {e}"))?;
     let ext = p
         .extension()
-        .and_then(|e| e.to_str())
+        .and_then(|s| s.to_str())
         .unwrap_or("png")
-        .to_lowercase();
+        .to_ascii_lowercase();
     let mime = match ext.as_str() {
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
-        "gif" => "image/gif",
         "bmp" => "image/bmp",
-        "svg" => "image/svg+xml",
         _ => "image/png",
     };
-    let bytes = fs::read(p).map_err(|e| format!("读取壁纸失败: {e}"))?;
-    Ok(format!("data:{mime};base64,{}", B64.encode(bytes)))
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{mime};base64,{b64}"))
 }

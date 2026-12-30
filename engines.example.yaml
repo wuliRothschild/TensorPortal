@@ -1,0 +1,103 @@
+version: 1
+# TensorPortal Declarative Engine Registry — Example Configuration
+# Copy this file to `engines.yaml` next to `gateway.yaml` (or edit directly in the Extensions tab).
+# TensorPortal discovers local managed engines under `../runtime/` or `./runtime/` using these rules,
+# with zero engine names or paths hardcoded in the executable.
+
+engines:
+  - id: llamacpp
+    name: llama.cpp
+    engineFamily: llama.cpp
+    integrationMode: managed-process
+    configStyle: cli-args
+    enabled: true
+    discovery:
+      dirGlob: llama*
+      exeCandidates:
+        - llama-server.exe
+        - llama-server
+      versionParts:
+        - kind: dir-semver
+          prefix: b
+          optional: true
+        - kind: exe-cli
+          optional: true
+    healthPath: /health
+    modelsPath: /v1/models
+    helpFlag: --help
+    versionFlag: --version
+    defaultCheckEndpoint: /health
+    cmdTemplate: '"{exe}" -m {model} --host {host} --port {port}'
+    capabilities:
+      - id: llama-text
+        name: Text Chat
+        category: text
+        endpointPath: /v1/chat/completions
+        probeMethod: POST
+        probePayload: ""
+      - id: llama-embedding
+        name: Embeddings
+        category: embedding
+        endpointPath: /v1/embeddings
+        probeMethod: POST
+        probePayload: ""
+    notes: Managed llama.cpp server (auto-discovers latest build directory matching llama*).
+
+  - id: basalt
+    name: Basalt
+    engineFamily: Basalt
+    integrationMode: managed-process
+    configStyle: json-config
+    enabled: true
+    discovery:
+      dirGlob: basalt*
+      exeCandidates:
+        - bin/basalt.exe
+        - bin/basalt
+        - basalt.exe
+      configDir: config
+      versionParts:
+        - kind: text-file
+          path: VERSION
+          optional: true
+        - kind: exe-cli
+          optional: true
+    healthPath: /health
+    modelsPath: /v1/models
+    helpFlag: --help
+    versionFlag: --version
+    defaultCheckEndpoint: /health
+    cmdTemplate: '"{exe}" serve --config {config} --host {host} --port {port}'
+    capabilities:
+      - id: basalt-text
+        name: Text Chat
+        category: text
+        endpointPath: /v1/chat/completions
+        probeMethod: POST
+        probePayload: ""
+      - id: basalt-vision
+        name: Vision
+        category: vision
+        endpointPath: /v1/chat/completions
+        probeMethod: POST
+        probePayload: ""
+    notes: Declarative JSON-configured inference engine example.
+
+  - id: vllm-external
+    name: External OpenAI / vLLM Server
+    engineFamily: vLLM
+    integrationMode: external-port
+    configStyle: external-api
+    enabled: false
+    baseUrl: http://127.0.0.1:8000
+    healthPath: /health
+    modelsPath: /v1/models
+    defaultCheckEndpoint: /health
+    capabilities:
+      - id: vllm-text
+        name: Text Chat
+        category: text
+        endpointPath: /v1/chat/completions
+        probeMethod: POST
+        probePayload: ""
+    notes: Example external-port backend proxied by TensorPortal without process supervision.

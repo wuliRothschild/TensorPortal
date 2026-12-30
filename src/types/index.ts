@@ -32,21 +32,8 @@ export interface AppearanceSettings {
   compactDensity: boolean;
 }
 
-export interface ServiceExtension {
-  id: string;
-  name: string;
-  kind: "asr" | "translate" | "llm" | "custom";
-  baseUrl: string;
-  healthPath: string;
-  defaultModel: string;
-  scriptPath: string;
-  mode: "script" | "http";
-  enabled: boolean;
-  notes: string;
-}
-
 /* ============================================================================
- * Engine Hub / Capability model (multi-backend registry)
+ * Unified Engine Registry (Single Source of Truth)
  * ==========================================================================*/
 
 export type CapabilityCategory =
@@ -78,6 +65,32 @@ export interface EngineCapability {
   lastCheckedAt: string;
 }
 
+export interface VersionPartSpec {
+  label?: string;
+  kind: "exe-cli" | "text-file" | "json-field" | "dir-semver";
+  path?: string;
+  pointer?: string;
+  prefix?: string;
+  semver?: boolean;
+  optional?: boolean;
+}
+
+export interface EngineDiscoverySpec {
+  dirGlob?: string;
+  exeCandidates?: string[];
+  wrapperCandidates?: string[];
+  configDir?: string;
+  versionParts?: VersionPartSpec[];
+}
+
+export interface CapabilityProbeRecord {
+  id: string;
+  confirmed: boolean;
+  status: CapabilityStatus;
+  evidence: string;
+  lastCheckedAt: string;
+}
+
 export interface BackendEngine {
   id: string;
   name: string;
@@ -85,6 +98,7 @@ export interface BackendEngine {
   version: string;
   integrationMode: "managed-process" | "external-port";
   configStyle: "json-config" | "cli-args" | "external-api";
+  discovery?: EngineDiscoverySpec;
   executablePath: string;
   wrapperScriptPath: string;
   workingDir: string;
@@ -100,6 +114,33 @@ export interface BackendEngine {
   capabilities: EngineCapability[];
   enabled: boolean;
   notes: string;
+}
+
+export type EngineSource = "registry" | "auto-scanned";
+export type EngineHealthStatus = "ready" | "disabled" | "binary_missing";
+
+export interface UnifiedEngineInfo extends BackendEngine {
+  source: EngineSource;
+  binaryExists: boolean;
+  status: EngineHealthStatus;
+  boundModels: string[];
+}
+
+export type ModelBindingStatus =
+  | "ready"
+  | "unbound"
+  | "missing"
+  | "disabled"
+  | "binary_missing"
+  | "mismatch";
+
+export interface ModelEngineBinding {
+  engineId: string;
+  engineName: string;
+  engineFamily: string;
+  engineVersion: string;
+  status: ModelBindingStatus;
+  error: string | null;
 }
 
 export interface CliFlagSpec {
@@ -173,8 +214,7 @@ export interface JsonConfigPayload {
 export interface AppSettings {
   gateway: GatewaySettings;
   appearance: AppearanceSettings;
-  extensions?: ServiceExtension[];
-  engines: BackendEngine[];
+  probeEvidence: Record<string, CapabilityProbeRecord[]>;
 }
 
 export interface GatewayStatus {
@@ -193,7 +233,6 @@ export interface ResolvedGatewayPaths {
   configPath: string;
   listenAddr: string;
   configExists: boolean;
-  asrScriptPath: string;
 }
 
 export interface AutostartResult {
@@ -233,6 +272,7 @@ export interface ModelEntry {
   customQuantized: boolean;
   efforts: string[];
   meta: ModelMetaSpec;
+  engineBinding?: ModelEngineBinding;
   isRunning: boolean;
 }
 
@@ -299,6 +339,7 @@ export interface ToastItem {
 
 export interface ModelYamlDraft {
   id: string;
+  engine: string;
   name: string;
   description: string;
   capabilities: { context?: number; in?: string[]; out?: string[]; tools?: boolean };

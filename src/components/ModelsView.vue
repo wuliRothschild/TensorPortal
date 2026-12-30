@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { Copy, CopyPlus, ExternalLink, MessageSquareText, Play, Plus, PowerOff, Search, SlidersHorizontal } from "lucide-vue-next";
-import { effortLabel, fmtInt, visionLabel } from "../services/api";
+import { AlertTriangle, Copy, CopyPlus, ExternalLink, MessageSquareText, Play, Plus, PowerOff, Search, SlidersHorizontal } from "lucide-vue-next";
+import { bindingStatusLabel, effortLabel, fmtInt, isNonThinkingEfforts, visionLabel } from "../services/api";
 import { bridge } from "../services/bridge";
-import type { BackendEngine, ModelEntry } from "../types";
+import type { ModelEntry, UnifiedEngineInfo } from "../types";
 import ModelEditorModal from "./ModelEditorModal.vue";
 
 type ToastKind = "info" | "success" | "warn" | "error";
@@ -13,9 +13,8 @@ const props = defineProps<{
   selectedId: string;
   loadingModel: string;
   busy: boolean;
-  engines?: BackendEngine[];
-  externalCreateEngine?: BackendEngine | null;
-  previewEditorOpen?: boolean;
+  engines?: UnifiedEngineInfo[];
+  externalCreateEngine?: UnifiedEngineInfo | null;
 }>();
 
 const emit = defineEmits<{
@@ -23,6 +22,7 @@ const emit = defineEmits<{
   (e: "loadModel", id: string): void;
   (e: "unloadModel", id: string): void;
   (e: "goPlayground", id: string, effort?: string): void;
+  (e: "goEngines"): void;
   (e: "modelsChanged"): void;
   (e: "consumeExternalCreate"): void;
   (e: "toast", kind: ToastKind, text: string): void;
@@ -109,9 +109,21 @@ function copyAlias(text: string) {
 const editorOpen = ref(false);
 const editorMode = ref<"create" | "edit" | "clone">("create");
 const editorModelId = ref("");
-const editorPresetEngine = ref<BackendEngine | null>(null);
+const editorPresetEngine = ref<UnifiedEngineInfo | null>(null);
 
-function openEditor(mode: "create" | "edit" | "clone", modelId = "", engine: BackendEngine | null = null) {
+function isBindingBroken(m: ModelEntry): boolean {
+  return Boolean(m.engineBinding && m.engineBinding.status !== "ready");
+}
+
+function liveEngineBadge(m: ModelEntry): string {
+  const b = m.engineBinding;
+  if (b && b.engineFamily) {
+    return b.engineVersion ? `${b.engineFamily} ${b.engineVersion}` : b.engineFamily;
+  }
+  return m.meta.engine || m.engineShort;
+}
+
+function openEditor(mode: "create" | "edit" | "clone", modelId = "", engine: UnifiedEngineInfo | null = null) {
   editorMode.value = mode;
   editorModelId.value = modelId;
   editorPresetEngine.value = engine;
@@ -142,15 +154,6 @@ watch(
   (eng) => {
     if (!eng) return;
     openEditor("create", "", eng);
-    emit("consumeExternalCreate");
-  }
-);
-
-watch(
-  () => props.previewEditorOpen,
-  (open) => {
-    if (!open) return;
-    openEditor("create");
     emit("consumeExternalCreate");
   }
 );
@@ -213,7 +216,10 @@ watch(
             </div>
 
             <div class="badge-row">
-              <span class="tag">{{ m.meta.engine || m.engineShort }}</span>
+              <span class="tag">{{ liveEngineBadge(m) }}</span>
+              <span v-if="isBindingBroken(m)" class="tag" style="color: var(--danger); border-color: rgba(239, 68, 68, 0.45); background: var(--danger-soft)" :title="m.engineBinding?.error || ''">
+                {{ bindingStatusLabel(m.engineBinding?.status) }}
+              </span>
               <span :class="['tag', isGpuPlacement(m.meta.vision_residency) ? 'is-gpu' : 'is-cpu']">
                 {{ m.meta.vision_residency || "-" }}
               </span>
@@ -277,7 +283,7 @@ watch(
               </div>
               <div class="oled-row">
                 <span class="oled-k">Engine    :</span>
-                <span>{{ selectedModel.meta.engine || "-" }}</span>
+                <span>{{ liveEngineBadge(selectedModel) }} ({{ selectedModel.engineBinding?.engineId || "未绑定" }})</span>
               </div>
               <div class="oled-row">
                 <span class="oled-k">Context   :</span>
@@ -303,10 +309,12 @@ watch(
 
             <div class="effort-row">
               <div class="effort-label">
-                <span>思考深度</span>
-                <span class="mono" style="color: var(--accent)">{{ effortLabel(currentEffort) }}</span>
+                <span>思考模式</span>
+                <span class="mono" style="color: var(--accent)">
+                  {{ isNonThinkingEfforts(selectedModel.efforts) ? "非思考模型（纯直出）" : effortLabel(currentEffort) }}
+                </span>
               </div>
-              <div class="effort-pills">
+              <div v-if="!isNonThinkingEfforts(selectedModel.efforts)" class="effort-pills">
                 <button
                   v-for="ef in selectedModel.efforts"
                   :key="ef"
@@ -328,10 +336,25 @@ watch(
               </button>
             </div>
 
+            <div
+              v-if="isBindingBroken(selectedModel)"
+              class="oled-screen"
+              style="color: var(--danger); border-color: rgba(239, 68, 68, 0.45); display: flex; flex-direction: column; gap: 6px"
+            >
+              <div class="row" style="gap: 6px; font-weight: 600">
+                <AlertTriangle :size="13" />
+                <span>{{ bindingStatusLabel(selectedModel.engineBinding?.status) }} · 网关门禁已阻止启动</span>
+              </div>
+              <div style="font-size: 11px; opacity: 0.92">{{ selectedModel.engineBinding?.error }}</div>
+              <div>
+                <button class="tactile-btn btn-sm" type="button" @click="emit('goEngines')">前往后端引擎中心处理</button>
+              </div>
+            </div>
+
             <div class="action-grid">
               <button
                 class="tactile-btn is-primary"
-                :disabled="loadingModel === selectedModel.id || selectedModel.isRunning"
+                :disabled="loadingModel === selectedModel.id || selectedModel.isRunning || isBindingBroken(selectedModel)"
                 @click="emit('loadModel', selectedModel.id)"
               >
                 <Play :size="14" />

@@ -81,6 +81,14 @@ pub async fn validate_and_write_gateway_yaml(
     let normalized = normalize_crlf(&content);
     let parsed = GatewayConfig::parse_yaml_str(&normalized)
         .map_err(|e| format!("gateway.yaml 校验失败:\n{e}"))?;
+    let parsed_for_check = parsed.clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = crate::settings::load_settings_sync();
+        crate::engines::validate_gateway_bindings_for_save(&parsed_for_check, &settings)
+    })
+    .await
+    .map_err(|e| format!("引擎绑定校验任务异常: {e}"))?
+    .map_err(|e| format!("模型-引擎绑定校验失败:\n{e}"))?;
 
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         let paths = crate::settings::resolve_gateway_paths(&crate::settings::load_settings_sync());

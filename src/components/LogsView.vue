@@ -38,7 +38,7 @@ const proxyScrollEl = ref<HTMLElement | null>(null);
 
 const PERF_RE = /(tok\/s|t\/s|tokens?\/s|prefill|decode|prompt|eval|DONE|kvmem|dflash|draft|accept|speed|ms\/tok)/i;
 const ERR_RE = /(error|warn|fail|oom|panic|exception|timeout|refuse|abort)/i;
-const TAG_RE = /^(\[[A-Za-z0-9_.:-]+\]|(?:strata|polystrata|ninfer)(?:\s+[a-z0-9_-]+)?:\s*)/i;
+const TAG_RE = /^(\[[A-Za-z0-9_.:-]+\]|[A-Za-z][A-Za-z0-9._-]{1,24}(?:\s+[A-Za-z0-9_-]+)?:\s+)/;
 
 function filterRawText(raw: string): string[] {
   if (!raw) return [];

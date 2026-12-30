@@ -7,6 +7,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Power,
   Radar,
   RefreshCw,
   Search,
@@ -17,7 +18,6 @@ import {
 } from "lucide-vue-next";
 import { bridge } from "../services/bridge";
 import type {
-  AppSettings,
   BackendEngine,
   CapabilityCategory,
   CapabilityProbeMethod,
@@ -28,22 +28,25 @@ import type {
   EngineIntrospectionResult,
   EngineProbeReport,
   ModelEntry,
+  UnifiedEngineInfo,
 } from "../types";
 
 const props = defineProps<{
-  settings: AppSettings;
+  engines: UnifiedEngineInfo[];
   models: ModelEntry[];
   gatewayUrl: string;
 }>();
 
 const emit = defineEmits<{
-  (e: "saveSettings", next: AppSettings): void;
-  (e: "createModelForEngine", engine: BackendEngine): void;
+  (e: "enginesUpdated", next: UnifiedEngineInfo[]): void;
+  (e: "createModelForEngine", engine: UnifiedEngineInfo): void;
+  (e: "openModel", modelId: string): void;
   (e: "toast", kind: "info" | "success" | "warn" | "error", text: string): void;
 }>();
 
 /* ---------------------------------------------------------------- *
- * Pure data tables
+ * Static capability tables & generic engine starter templates
+ * (All engine definitions live declaratively in engines.yaml + runtime/)
  * ---------------------------------------------------------------- */
 
 const CATEGORIES: Array<{ id: CapabilityCategory; zh: string }> = [
@@ -58,7 +61,6 @@ const CATEGORIES: Array<{ id: CapabilityCategory; zh: string }> = [
   { id: "embedding", zh: "向量/重排" },
   { id: "custom", zh: "自定义" },
 ];
-const CATEGORY_LABEL: Record<string, string> = Object.fromEntries(CATEGORIES.map((c) => [c.id, c.zh]));
 const PROBE_METHODS: CapabilityProbeMethod[] = ["GET", "POST", "OPTIONS", "WS", "MODELS", "CLI", "MANUAL"];
 const STATUS_META: Record<CapabilityStatus, { label: string; glyph: string; tone: string }> = {
   confirmed: { label: "已确认", glyph: "✓", tone: "is-ok" },
@@ -80,37 +82,25 @@ const CAP_DEFAULTS: Record<CapabilityCategory, { name: string; endpointPath: str
   custom: { name: "自定义能力", endpointPath: "", probeMethod: "GET", probePayload: "" },
 };
 
-interface EnginePreset {
+interface ExternalPreset {
   id: string;
   label: string;
   hint: string;
   family: string;
-  mode: BackendEngine["integrationMode"];
-  style: BackendEngine["configStyle"];
   baseUrl: string;
   healthPath: string;
   modelsPath: string;
   caps: CapabilityCategory[];
-  executablePath?: string;
 }
 
-const PRESETS: EnginePreset[] = [
-  { id: "ninfer", label: "NInfer", hint: "外部端口 · 自量化权重 + KVMem 分页", family: "NInfer", mode: "external-port", style: "external-api", baseUrl: "http://127.0.0.1:18204", healthPath: "/health", modelsPath: "/v1/models", caps: ["text", "vision", "embedding"] },
-  { id: "strata", label: "Strata", hint: "外部端口 · DFlash2 投机 + 翻译", family: "Strata", mode: "external-port", style: "external-api", baseUrl: "http://127.0.0.1:18101", healthPath: "/health", modelsPath: "/v1/models", caps: ["text", "translate", "vision"] },
-  { id: "polystrata", label: "PolyStrata", hint: "外部端口 · 多专家路由 / MTP 并发", family: "PolyStrata", mode: "external-port", style: "external-api", baseUrl: "http://127.0.0.1:18201", healthPath: "/health", modelsPath: "/v1/models", caps: ["text", "translate"] },
-  { id: "llamacpp", label: "llama.cpp", hint: "本地受管 · cli-args · 文本/视觉/向量", family: "llama.cpp", mode: "managed-process", style: "cli-args", baseUrl: "http://127.0.0.1:8081", healthPath: "/health", modelsPath: "/v1/models", caps: ["text", "vision", "embedding"], executablePath: "runtime\\llama.cpp\\llama-server.exe" },
-  { id: "audiocpp", label: "audio.cpp", hint: "本地受管 · ASR + 流式 + TTS", family: "audio.cpp", mode: "managed-process", style: "cli-args", baseUrl: "http://127.0.0.1:8082", healthPath: "/health", modelsPath: "/v1/models", caps: ["asr", "asr-stream", "tts"], executablePath: "runtime\\audio.cpp\\audio-server.exe" },
-  { id: "comfyui", label: "ComfyUI", hint: "外部端口 · /prompt 工作流派发", family: "ComfyUI", mode: "external-port", style: "external-api", baseUrl: "http://127.0.0.1:8188", healthPath: "/system_stats", modelsPath: "/object_info", caps: ["image", "video", "custom"] },
-  { id: "freevideo", label: "FreeVideo", hint: "外部端口 · 文/图生视频", family: "FreeVideo", mode: "external-port", style: "external-api", baseUrl: "http://127.0.0.1:8090", healthPath: "/health", modelsPath: "/v1/models", caps: ["video", "image"] },
-  { id: "sglang", label: "SGLang", hint: "外部端口 · RadixAttention", family: "SGLang", mode: "external-port", style: "external-api", baseUrl: "http://127.0.0.1:30000", healthPath: "/health", modelsPath: "/v1/models", caps: ["text", "embedding"] },
-  { id: "lmstudio", label: "LM Studio", hint: "外部端口 · 本地 OpenAI 兼容", family: "LM Studio", mode: "external-port", style: "external-api", baseUrl: "http://127.0.0.1:1234", healthPath: "/v1/models", modelsPath: "/v1/models", caps: ["text", "vision", "embedding"] },
-  { id: "ollama", label: "Ollama", hint: "外部端口 · /api/tags 原生端点", family: "Ollama", mode: "external-port", style: "external-api", baseUrl: "http://127.0.0.1:11434", healthPath: "/api/tags", modelsPath: "/api/tags", caps: ["text", "embedding", "custom"] },
-  { id: "custom", label: "自定义端口", hint: "空白模板 · 全部字段手工填写", family: "", mode: "external-port", style: "external-api", baseUrl: "http://127.0.0.1:8000", healthPath: "/health", modelsPath: "/v1/models", caps: [] },
+const EXTERNAL_PRESETS: ExternalPreset[] = [
+  { id: "comfyui", label: "ComfyUI", hint: "外部端口 · /prompt 工作流派发", family: "ComfyUI", baseUrl: "http://127.0.0.1:8188", healthPath: "/system_stats", modelsPath: "/object_info", caps: ["image", "video", "custom"] },
+  { id: "ollama", label: "Ollama", hint: "外部端口 · /api/tags 原生端点", family: "Ollama", baseUrl: "http://127.0.0.1:11434", healthPath: "/api/tags", modelsPath: "/api/tags", caps: ["text", "embedding"] },
+  { id: "lmstudio", label: "LM Studio", hint: "外部端口 · OpenAI 兼容端点", family: "LM Studio", baseUrl: "http://127.0.0.1:1234", healthPath: "/v1/models", modelsPath: "/v1/models", caps: ["text", "vision", "embedding"] },
+  { id: "sglang", label: "SGLang", hint: "外部端口 · RadixAttention 服务", family: "SGLang", baseUrl: "http://127.0.0.1:30000", healthPath: "/health", modelsPath: "/v1/models", caps: ["text", "embedding"] },
+  { id: "freevideo", label: "FreeVideo", hint: "外部端口 · 文/图生视频", family: "FreeVideo", baseUrl: "http://127.0.0.1:8090", healthPath: "/health", modelsPath: "/v1/models", caps: ["video", "image"] },
+  { id: "custom", label: "自定义外部端口", hint: "空白外部 HTTP/WS 端口模板", family: "Custom", baseUrl: "http://127.0.0.1:8000", healthPath: "/health", modelsPath: "/v1/models", caps: [] },
 ];
-
-/* ---------------------------------------------------------------- *
- * Factories & helpers
- * ---------------------------------------------------------------- */
 
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const stamp = () => new Date().toISOString();
@@ -139,93 +129,203 @@ function makeCap(
   };
 }
 
-function blankEngine(): BackendEngine {
+function blankEngine(mode: "managed-process" | "external-port" = "managed-process"): BackendEngine {
+  if (mode === "external-port") {
+    return {
+      id: "",
+      name: "",
+      engineFamily: "Custom",
+      version: "",
+      integrationMode: "external-port",
+      configStyle: "external-api",
+      executablePath: "",
+      wrapperScriptPath: "",
+      workingDir: "",
+      configDir: "",
+      baseUrl: "http://127.0.0.1:8000",
+      healthPath: "/health",
+      modelsPath: "/v1/models",
+      helpFlag: "--help",
+      versionFlag: "--version",
+      defaultCheckEndpoint: "/v1/models",
+      cmdTemplate: "",
+      envDefaults: {},
+      capabilities: [],
+      enabled: true,
+      notes: "",
+    };
+  }
   return {
-    id: "", name: "", engineFamily: "", version: "自动识别",
-    integrationMode: "external-port", configStyle: "external-api",
-    executablePath: "", wrapperScriptPath: "", workingDir: "", configDir: "",
-    baseUrl: "http://127.0.0.1:8000", healthPath: "/health", modelsPath: "/v1/models",
-    helpFlag: "--help", versionFlag: "--version", defaultCheckEndpoint: "/v1/models",
-    cmdTemplate: "", envDefaults: {}, capabilities: [], enabled: true, notes: "",
+    id: "",
+    name: "",
+    engineFamily: "Custom",
+    version: "",
+    integrationMode: "managed-process",
+    configStyle: "cli-args",
+    discovery: {
+      dirGlob: "",
+      exeCandidates: [],
+      wrapperCandidates: [],
+      configDir: "",
+      versionParts: [{ kind: "exe-cli", optional: true }],
+    },
+    executablePath: "",
+    wrapperScriptPath: "",
+    workingDir: "",
+    configDir: "",
+    baseUrl: "",
+    healthPath: "/health",
+    modelsPath: "/v1/models",
+    helpFlag: "--help",
+    versionFlag: "--version",
+    defaultCheckEndpoint: "/health",
+    cmdTemplate: '"{exe}" --host {host} --port {port}',
+    envDefaults: {},
+    capabilities: [makeCap("text")],
+    enabled: true,
+    notes: "",
   };
 }
 
 /* ---------------------------------------------------------------- *
- * Read-only views
+ * Derived registry views
  * ---------------------------------------------------------------- */
 
-const engines = computed<BackendEngine[]>(() => props.settings.engines || []);
 const activeCat = ref<CapabilityCategory | "all">("all");
 const query = ref("");
 const panelOpen = ref(false);
+const editingSource = ref<"registry" | "auto-scanned" | "new">("new");
 const editingId = ref("");
 
 const categoryChips = computed(() => [
-  { id: "all" as const, label: "全部", count: engines.value.length },
+  { id: "all" as const, label: "全部", count: props.engines.length },
   ...CATEGORIES.map((c) => ({
     id: c.id,
     label: c.zh,
-    count: engines.value.filter((e) => (e.capabilities || []).some((x) => x.category === c.id)).length,
+    count: props.engines.filter((e) => (e.capabilities || []).some((x) => x.category === c.id)).length,
   })),
 ]);
 
-const capTotal = computed(() => engines.value.reduce((n, e) => n + (e.capabilities || []).length, 0));
+const registryCount = computed(() => props.engines.filter((e) => e.source === "registry").length);
+const autoScannedCount = computed(() => props.engines.filter((e) => e.source === "auto-scanned").length);
+const capTotal = computed(() => props.engines.reduce((n, e) => n + (e.capabilities || []).length, 0));
 const confirmedTotal = computed(
-  () => engines.value.reduce((n, e) => n + (e.capabilities || []).filter((c) => c.confirmed || c.status === "confirmed").length, 0)
+  () => props.engines.reduce((n, e) => n + (e.capabilities || []).filter((c) => c.confirmed || c.status === "confirmed").length, 0)
 );
-const confirmedOf = (engine: BackendEngine) => (engine.capabilities || []).filter((c) => c.confirmed || c.status === "confirmed").length;
+const confirmedOf = (engine: BackendEngine) =>
+  (engine.capabilities || []).filter((c) => c.confirmed || c.status === "confirmed").length;
 
 const filteredEngines = computed(() => {
   const q = query.value.trim().toLowerCase();
-  return engines.value.filter((e) => {
+  return props.engines.filter((e) => {
     const caps = e.capabilities || [];
     if (activeCat.value !== "all" && !caps.some((c) => c.category === activeCat.value)) return false;
     if (!q) return true;
-    return [e.name, e.engineFamily, e.baseUrl, e.executablePath, e.configDir, e.notes, ...caps.map((c) => `${c.name} ${c.category} ${c.endpointPath}`)]
-      .join(" ").toLowerCase().includes(q);
+    return [
+      e.id,
+      e.name,
+      e.engineFamily,
+      e.version,
+      e.baseUrl,
+      e.executablePath,
+      e.notes,
+      ...(e.boundModels || []),
+      ...caps.map((c) => `${c.name} ${c.category} ${c.endpointPath}`),
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(q);
   });
 });
 
+function healthLabel(eng: UnifiedEngineInfo): string {
+  if (eng.status === "disabled") return "已停用";
+  if (eng.status === "binary_missing") return "二进制缺失";
+  return "就绪";
+}
+
 /* ---------------------------------------------------------------- *
- * Probe telemetry
+ * Live refresh, enable/disable toggle, and protocol probing
  * ---------------------------------------------------------------- */
 
 const probes = reactive<Record<string, { ok: boolean; text: string; at: string }>>({});
-const scanning = ref(false);
+const refreshing = ref(false);
 const probingAll = ref(false);
 const probingId = ref("");
+const togglingId = ref("");
 
-function applyReport(engine: BackendEngine, report: EngineProbeReport) {
+async function refreshFromDisk() {
+  if (refreshing.value) return;
+  refreshing.value = true;
+  try {
+    const fresh = await bridge.listUnifiedEngines();
+    emit("enginesUpdated", fresh);
+    emit(
+      "toast",
+      "success",
+      `已按 engines.yaml 与磁盘实时刷新：共 ${fresh.length} 个引擎（已登记 ${fresh.filter((e) => e.source === "registry").length} · 自动扫描 ${fresh.filter((e) => e.source === "auto-scanned").length}）`
+    );
+  } catch (e) {
+    emit("toast", "error", `刷新引擎注册表失败: ${String(e)}`);
+  } finally {
+    refreshing.value = false;
+  }
+}
+
+async function toggleEnabled(eng: UnifiedEngineInfo) {
+  if (togglingId.value) return;
+  togglingId.value = eng.id;
+  try {
+    const nextEnabled = !eng.enabled;
+    const fresh = await bridge.setEngineEnabled(eng.id, nextEnabled);
+    emit("enginesUpdated", fresh);
+    emit(
+      "toast",
+      nextEnabled ? "success" : "warn",
+      nextEnabled
+        ? `已启用后端「${eng.name}」`
+        : `已停用后端「${eng.name}」（其绑定的 ${eng.boundModels.length} 个模型将被网关门禁拒绝启动）`
+    );
+  } catch (e) {
+    emit("toast", "error", `切换引擎状态失败: ${String(e)}`);
+  } finally {
+    togglingId.value = "";
+  }
+}
+
+function applyReportToCaps(engine: UnifiedEngineInfo, report: EngineProbeReport): EngineCapability[] {
+  const caps = clone(engine.capabilities || []);
   const results = report.capabilityResults || [];
   results.forEach((r, i) => {
-    const target = (engine.capabilities || []).find((c) => c.id === r.capabilityId) || (engine.capabilities || [])[i];
+    const target = caps.find((c) => c.id === r.capabilityId) || caps[i];
     if (!target) return;
     target.status = (r.status || (r.confirmed ? "confirmed" : "failed")) as CapabilityStatus;
     target.confirmed = Boolean(r.confirmed) || target.status === "confirmed";
     target.evidence = r.evidence || r.error || `${r.httpStatus ? `HTTP ${r.httpStatus}` : ""}${r.latencyMs ? ` · ${r.latencyMs}ms` : ""}`;
     target.lastCheckedAt = r.checkedAt || stamp();
   });
-  if (report.detectedVersion) engine.version = report.detectedVersion;
   const bits = report.online
     ? [`在线 HTTP ${report.healthStatus}`, `${report.latencyMs}ms`]
     : ["未连通", report.error || "端口无响应"];
-  if ((report.discoveredModels || []).length) bits.push(`已发现 ${(report.discoveredModels || []).length} 模型`);
-  bits.push(`确认 ${confirmedOf(engine)}/${(engine.capabilities || []).length}`);
+  if ((report.discoveredModels || []).length) bits.push(`发现 ${report.discoveredModels.length} 模型`);
+  bits.push(`确认 ${caps.filter((c) => c.confirmed || c.status === "confirmed").length}/${caps.length}`);
   probes[engine.id] = { ok: Boolean(report.online), text: bits.join(" · "), at: stamp() };
-  return report;
+  return caps;
 }
 
-async function probeEngine(engine: BackendEngine) {
+async function probeEngine(engine: UnifiedEngineInfo) {
   if (probingId.value) return;
   probingId.value = engine.id;
   try {
-    const next = clone(props.settings);
-    const target = next.engines.find((e) => e.id === engine.id);
-    if (!target) return;
-    const report = await bridge.probeEngineAndCapabilities(target);
-    applyReport(target, report);
-    emit("saveSettings", next);
-    emit("toast", report.online ? "success" : "warn", `${engine.name} 探测完成 · 能力确认 ${confirmedOf(target)}/${(target.capabilities || []).length}`);
+    const report = await bridge.probeEngineAndCapabilities(engine);
+    const updatedCaps = applyReportToCaps(engine, report);
+    const fresh = await bridge.saveEngineCapabilities(engine.id, updatedCaps);
+    emit("enginesUpdated", fresh);
+    emit(
+      "toast",
+      report.online ? "success" : "warn",
+      `${engine.name} 探测完成 · 能力确认 ${updatedCaps.filter((c) => c.confirmed).length}/${updatedCaps.length}`
+    );
   } catch (e) {
     probes[engine.id] = { ok: false, text: `探测异常 · ${String(e)}`, at: stamp() };
     emit("toast", "error", `${engine.name} 探测失败: ${String(e)}`);
@@ -238,123 +338,110 @@ async function probeAll() {
   if (probingAll.value || probingId.value) return;
   probingAll.value = true;
   try {
-    const next = clone(props.settings);
-    const targets = next.engines.filter((e) => e.enabled);
+    const targets = props.engines.filter((e) => e.enabled);
     if (!targets.length) {
       emit("toast", "warn", "没有启用中的后端引擎");
       return;
     }
     let online = 0;
-    await Promise.all(
-      targets.map(async (target) => {
-        try {
-          const report = await bridge.probeEngineAndCapabilities(target);
-          applyReport(target, report);
-          if (report.online) online += 1;
-        } catch (e) {
-          probes[target.id] = { ok: false, text: `探测异常 · ${String(e)}`, at: stamp() };
-        }
-      })
-    );
-    emit("saveSettings", next);
-    emit("toast", online ? "success" : "warn", `全部探测完成：${online}/${targets.length} 个引擎在线，状态与证据已写回配置`);
+    let latest: UnifiedEngineInfo[] = props.engines;
+    for (const target of targets) {
+      try {
+        const report = await bridge.probeEngineAndCapabilities(target);
+        const updatedCaps = applyReportToCaps(target, report);
+        latest = await bridge.saveEngineCapabilities(target.id, updatedCaps);
+        if (report.online) online += 1;
+      } catch (e) {
+        probes[target.id] = { ok: false, text: `探测异常 · ${String(e)}`, at: stamp() };
+      }
+    }
+    emit("enginesUpdated", latest);
+    emit("toast", online ? "success" : "warn", `全部探测完成：${online}/${targets.length} 个引擎在线，探测证据已保存`);
   } finally {
     probingAll.value = false;
   }
 }
 
-function mergeDiscovered(existing: BackendEngine, incoming: BackendEngine) {
-  const keys: Array<keyof BackendEngine> = ["engineFamily", "executablePath", "wrapperScriptPath", "workingDir", "configDir", "baseUrl", "healthPath", "modelsPath", "defaultCheckEndpoint", "cmdTemplate"];
-  keys.forEach((key) => {
-    if (!existing[key] && incoming[key]) (existing as unknown as Record<string, unknown>)[key] = incoming[key];
-  });
-  if (incoming.version) existing.version = incoming.version;
-  if (!Array.isArray(existing.capabilities)) existing.capabilities = [];
-  const known = new Set(existing.capabilities.map((c) => c.id));
-  (incoming.capabilities || []).forEach((c) => {
-    if (!known.has(c.id)) existing.capabilities.push(clone(c));
-  });
-}
-
-async function scanLocal() {
-  if (scanning.value) return;
-  scanning.value = true;
-  try {
-    const found = await bridge.discoverLocalEngines();
-    if (!found.length) {
-      emit("toast", "warn", "未在本机发现可识别的后端引擎");
-      return;
-    }
-    const next = clone(props.settings);
-    if (!Array.isArray(next.engines)) next.engines = [];
-    let added = 0;
-    let updated = 0;
-    found.forEach((raw) => {
-      const incoming = clone(raw);
-      if (!Array.isArray(incoming.capabilities)) incoming.capabilities = [];
-      const existing = next.engines.find(
-        (e) =>
-          (incoming.id && e.id === incoming.id) ||
-          (incoming.baseUrl && e.baseUrl && e.baseUrl === incoming.baseUrl) ||
-          (incoming.engineFamily && e.engineFamily.toLowerCase() === incoming.engineFamily.toLowerCase() && e.name === incoming.name)
-      );
-      if (existing) {
-        mergeDiscovered(existing, incoming);
-        updated += 1;
-      } else {
-        if (!incoming.id) incoming.id = uid("engine");
-        if (!incoming.name) incoming.name = incoming.engineFamily || incoming.id;
-        next.engines.push(incoming);
-        added += 1;
-      }
-    });
-    emit("saveSettings", next);
-    emit("toast", "success", `扫描完成：新增 ${added} 个后端 · 补全 ${updated} 个（外部引擎与手工编辑保留不变）`);
-  } catch (e) {
-    emit("toast", "error", `扫描本机引擎失败: ${String(e)}`);
-  } finally {
-    scanning.value = false;
-  }
-}
-
 /* ---------------------------------------------------------------- *
- * Add / edit engine drawer
+ * Unified engine CRUD drawer (managed-process & external-port -> engines.yaml)
  * ---------------------------------------------------------------- */
 
-const draft = ref<BackendEngine>(blankEngine());
+const draft = ref<BackendEngine>(blankEngine("managed-process"));
+const discForm = reactive({
+  dirGlob: "",
+  exeCandidatesText: "",
+  wrapperCandidatesText: "",
+  configDir: "",
+});
 
-function openCreate() {
+function splitCandidates(raw: string): string[] {
+  return raw
+    .split(/[\r\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function hydrateDiscoveryForm(eng: BackendEngine) {
+  const d = eng.discovery;
+  discForm.dirGlob = d?.dirGlob || "";
+  discForm.exeCandidatesText = (d?.exeCandidates || []).join(", ");
+  discForm.wrapperCandidatesText = (d?.wrapperCandidates || []).join(", ");
+  discForm.configDir = d?.configDir || "";
+}
+
+function openCreateEngine() {
   editingId.value = "";
-  draft.value = blankEngine();
+  editingSource.value = "new";
+  draft.value = blankEngine("managed-process");
+  hydrateDiscoveryForm(draft.value);
   panelOpen.value = true;
 }
 
-function openEdit(engine: BackendEngine) {
-  editingId.value = engine.id;
+function openEdit(engine: UnifiedEngineInfo) {
+  editingId.value = engine.source === "registry" ? engine.id : "";
+  editingSource.value = engine.source;
   const copy = clone(engine);
   if (!Array.isArray(copy.capabilities)) copy.capabilities = [];
   draft.value = copy;
+  hydrateDiscoveryForm(copy);
   panelOpen.value = true;
 }
 
-function applyPreset(preset: EnginePreset) {
-  const keepId = draft.value.id;
+function switchDraftMode(mode: "managed-process" | "external-port") {
+  if (draft.value.integrationMode === mode) return;
+  draft.value.integrationMode = mode;
+  if (mode === "external-port") {
+    if (draft.value.configStyle === "cli-args") draft.value.configStyle = "external-api";
+    if (!draft.value.baseUrl) draft.value.baseUrl = "http://127.0.0.1:8000";
+    if (!draft.value.defaultCheckEndpoint) draft.value.defaultCheckEndpoint = "/v1/models";
+  } else {
+    if (draft.value.configStyle === "external-api") draft.value.configStyle = "cli-args";
+    if (!draft.value.cmdTemplate) draft.value.cmdTemplate = '"{exe}" --host {host} --port {port}';
+    if (!draft.value.defaultCheckEndpoint) draft.value.defaultCheckEndpoint = "/health";
+  }
+}
+
+function applyExternalPreset(preset: ExternalPreset) {
   draft.value = {
-    ...blankEngine(),
-    id: keepId,
-    name: draft.value.name || `${preset.family || "自定义"} 后端`,
+    ...blankEngine("external-port"),
+    id: draft.value.id || preset.id,
+    name: draft.value.name || `${preset.label} 外部后端`,
     engineFamily: preset.family,
-    integrationMode: preset.mode,
-    configStyle: preset.style,
     baseUrl: preset.baseUrl,
     healthPath: preset.healthPath,
     modelsPath: preset.modelsPath,
-    executablePath: preset.executablePath || "",
-    workingDir: preset.executablePath ? preset.executablePath.replace(/[\\/][^\\/]+$/, "") : "",
-    configDir: draft.value.configDir,
     capabilities: preset.caps.map((c) => makeCap(c)),
   };
-  emit("toast", "info", `已载入「${preset.label}」预置：${preset.hint}`);
+  hydrateDiscoveryForm(draft.value);
+  emit("toast", "info", `已载入外部模板「${preset.label}」`);
+}
+
+async function pickManagedExe() {
+  const picked = await bridge.pickAnyFile("选择引擎可执行文件", ["exe", "bat", "cmd", "ps1"]);
+  if (picked) {
+    draft.value.executablePath = picked;
+    discForm.dirGlob = "";
+  }
 }
 
 function addCapRow() {
@@ -367,54 +454,83 @@ function toggleCapRow(category: CapabilityCategory) {
   else draft.value.capabilities.push(makeCap(category));
 }
 
-async function pickFile(kind: "executable" | "wrapper") {
-  const picked = await bridge.pickAnyFile(
-    kind === "executable" ? "选择引擎可执行文件" : "选择包装脚本 / 入口文件",
-    kind === "executable" ? ["exe", "bat", "cmd", "ps1"] : ["ps1", "bat", "cmd", "py", "sh", "js"]
-  );
-  if (!picked) return;
-  if (kind === "executable") draft.value.executablePath = picked;
-  else draft.value.wrapperScriptPath = picked;
-}
-
-async function pickDir() {
-  const picked = await bridge.pickDirectory("选择引擎 JSON 配置目录");
-  if (picked) draft.value.configDir = picked;
-}
-
-function saveDraft() {
+async function saveDraft() {
   const payload = clone(draft.value);
+  payload.id = payload.id.trim().toLowerCase();
+  if (!payload.id) {
+    emit("toast", "warn", "请填写引擎 ID（字母/数字/-/_/.）");
+    return;
+  }
   if (!payload.name.trim()) {
     emit("toast", "warn", "请填写引擎名称");
     return;
   }
-  if (!payload.id) payload.id = uid("engine");
+
   payload.capabilities.forEach((c, i) => {
     if (!c.id) c.id = uid(c.category || `cap${i}`);
     if (!c.status) c.status = "unknown";
     c.confirmed = c.status === "confirmed";
   });
-  const next = clone(props.settings);
-  if (!Array.isArray(next.engines)) next.engines = [];
-  const idx = next.engines.findIndex((e) => e.id === payload.id);
-  if (idx >= 0) next.engines.splice(idx, 1, payload);
-  else next.engines.push(payload);
-  emit("saveSettings", next);
-  panelOpen.value = false;
-  emit("toast", "success", editingId.value ? `已更新后端「${payload.name}」` : `已接入后端「${payload.name}」`);
+
+  const dirGlob = discForm.dirGlob.trim();
+  const exeCandidates = splitCandidates(discForm.exeCandidatesText);
+  const wrapperCandidates = splitCandidates(discForm.wrapperCandidatesText);
+  const configDir = discForm.configDir.trim();
+  const existingVersionParts = payload.discovery?.versionParts || [];
+
+  if (dirGlob || exeCandidates.length || wrapperCandidates.length || configDir) {
+    payload.discovery = {
+      dirGlob,
+      exeCandidates,
+      wrapperCandidates,
+      configDir,
+      versionParts: existingVersionParts.length
+        ? existingVersionParts
+        : [{ kind: "exe-cli", optional: true }],
+    };
+  } else {
+    payload.discovery = undefined;
+  }
+
+  try {
+    const fresh = await bridge.upsertEngine(payload);
+    emit("enginesUpdated", fresh);
+    panelOpen.value = false;
+    emit(
+      "toast",
+      "success",
+      editingId.value
+        ? `已更新引擎「${payload.name}」并写回 engines.yaml`
+        : `已将引擎「${payload.name}」登记写入 engines.yaml`
+    );
+  } catch (e) {
+    emit("toast", "error", `保存失败: ${String(e)}`);
+  }
 }
 
-function removeEngine(engine: BackendEngine) {
-  if (typeof window !== "undefined" && !window.confirm(`确认移除后端「${engine.name}」及其能力声明？`)) return;
-  const next = clone(props.settings);
-  next.engines = next.engines.filter((e) => e.id !== engine.id);
-  emit("saveSettings", next);
-  delete probes[engine.id];
-  emit("toast", "info", `已移除后端「${engine.name}」`);
+async function removeRegisteredEngine(engine: UnifiedEngineInfo) {
+  if (engine.source !== "registry") return;
+  if (engine.boundModels.length > 0) {
+    emit(
+      "toast",
+      "warn",
+      `引擎「${engine.name}」仍绑定了 ${engine.boundModels.length} 个模型（${engine.boundModels.join(", ")}），请先解绑或迁移`
+    );
+    return;
+  }
+  if (typeof window !== "undefined" && !window.confirm(`确认从 engines.yaml 移除后端「${engine.name} (${engine.id})」？（不会删除磁盘二进制文件）`)) return;
+  try {
+    const fresh = await bridge.removeEngine(engine.id);
+    emit("enginesUpdated", fresh);
+    delete probes[engine.id];
+    emit("toast", "info", `已从 engines.yaml 移除后端「${engine.name}」`);
+  } catch (e) {
+    emit("toast", "error", `移除失败: ${String(e)}`);
+  }
 }
 
 /* ---------------------------------------------------------------- *
- * Unified capability verification drawer
+ * Unified capability verification modal
  * ---------------------------------------------------------------- */
 
 type VerifyMethod = "GET" | "POST_JSON" | "POST_MULTIPART" | "WS" | "SCRIPT";
@@ -442,14 +558,14 @@ const verify = reactive({
   timeoutSecs: 30,
 });
 
-const verifyEngine = computed(() => engines.value.find((e) => e.id === verify.engineId) || null);
+const verifyEngine = computed(() => props.engines.find((e) => e.id === verify.engineId) || null);
 const verifyCap = computed(() => verifyEngine.value?.capabilities?.find((c) => c.id === verify.capId) || null);
 const audioSrc = computed(() =>
   verifyResult.value?.audioBase64 ? `data:${verifyResult.value.audioMime || "audio/wav"};base64,${verifyResult.value.audioBase64}` : ""
 );
 
-function starterPayload(category: string): string {
-  const model = props.models[0]?.id || "local-model";
+function starterPayload(category: string, preferredModel?: string): string {
+  const model = preferredModel || props.models[0]?.id || "local-model";
   const map: Record<string, unknown> = {
     text: { model, messages: [{ role: "user", content: "ping" }], max_tokens: 32, temperature: 0, stream: false },
     translate: { model, messages: [{ role: "system", content: "你是专业翻译引擎，仅输出译文。" }, { role: "user", content: "TensorPortal unifies every backend engine." }], temperature: 0 },
@@ -458,7 +574,7 @@ function starterPayload(category: string): string {
     asr: { model, language: "zh", response_format: "json" },
     "asr-stream": { model, language: "zh", stream: true },
     tts: { model, input: "TensorPortal 语音合成能力确认", voice: "default", response_format: "wav" },
-    image: { prompt: "tactile console ui, neon glass panels, 4k", steps: 20, width: 512, height: 512 },
+    image: { prompt: "tactile console ui, 4k", steps: 20, width: 512, height: 512 },
     video: { prompt: "slow pan across glass panels, cinematic", seconds: 4, fps: 24 },
   };
   return JSON.stringify(map[category] ?? { ping: true }, null, 2);
@@ -471,12 +587,12 @@ function mapMethod(probeMethod: CapabilityProbeMethod): VerifyMethod {
   return "POST_JSON";
 }
 
-function openVerify(engine: BackendEngine, capability: EngineCapability) {
+function openVerify(engine: UnifiedEngineInfo, capability: EngineCapability) {
   verify.engineId = engine.id;
   verify.capId = capability.id;
   verify.method = mapMethod(capability.probeMethod);
   verify.url = joinUrl(engine.baseUrl, capability.endpointPath);
-  verify.payload = starterPayload(capability.category);
+  verify.payload = starterPayload(capability.category, engine.boundModels[0]);
   verify.filePath = "";
   verify.fileField = capability.category === "asr" || capability.category === "asr-stream" ? "file" : "image";
   verify.scriptPath = engine.wrapperScriptPath || engine.executablePath;
@@ -487,6 +603,7 @@ function openVerify(engine: BackendEngine, capability: EngineCapability) {
 }
 
 function useModel(modelId: string) {
+  if (!modelId) return;
   try {
     const parsed = JSON.parse(verify.payload || "{}") as Record<string, unknown>;
     parsed.model = modelId;
@@ -542,20 +659,25 @@ async function runVerify() {
   }
 }
 
-function confirmCapability() {
-  const engineId = verify.engineId;
-  const capId = verify.capId;
-  const next = clone(props.settings);
-  const target = next.engines.find((e) => e.id === engineId)?.capabilities?.find((c) => c.id === capId);
+async function confirmCapability() {
+  const eng = verifyEngine.value;
+  if (!eng) return;
+  const caps = clone(eng.capabilities || []);
+  const target = caps.find((c) => c.id === verify.capId);
   if (!target) return;
   target.confirmed = true;
   target.status = "confirmed";
   const res = verifyResult.value;
   target.evidence = [res ? `实测 ${res.status} · ${res.latencyMs}ms` : "", (target.evidence || "").trim()].filter(Boolean).join(" | ");
   target.lastCheckedAt = stamp();
-  emit("saveSettings", next);
-  verifyOpen.value = false;
-  emit("toast", "success", `能力「${target.name}」已标记为已确认`);
+  try {
+    const fresh = await bridge.saveEngineCapabilities(eng.id, caps);
+    emit("enginesUpdated", fresh);
+    verifyOpen.value = false;
+    emit("toast", "success", `能力「${target.name}」已标记为已确认`);
+  } catch (e) {
+    emit("toast", "error", `保存能力证据失败: ${String(e)}`);
+  }
 }
 
 /* ---------------------------------------------------------------- *
@@ -565,7 +687,7 @@ function confirmCapability() {
 const cliOpen = ref(false);
 const cliBusy = ref(false);
 const cliFilter = ref("");
-const cliEngine = ref<BackendEngine | null>(null);
+const cliEngine = ref<UnifiedEngineInfo | null>(null);
 const cliResult = ref<EngineIntrospectionResult | null>(null);
 
 const cliFlags = computed<CliFlagSpec[]>(() => {
@@ -575,7 +697,7 @@ const cliFlags = computed<CliFlagSpec[]>(() => {
   return flags.filter((f) => [f.flag, f.shortFlag, f.valueHint, f.section, f.description].filter(Boolean).join(" ").toLowerCase().includes(q));
 });
 
-async function openCli(engine: BackendEngine) {
+async function openCli(engine: UnifiedEngineInfo) {
   cliEngine.value = engine;
   cliOpen.value = true;
   cliBusy.value = true;
@@ -609,24 +731,23 @@ function statusGlyph(capability: EngineCapability): string {
 
 <template>
   <div class="view-root" style="gap: 12px">
-    <!-- ── header toolbar ─────────────────────────────────────────── -->
     <div class="glass-card hub-head">
       <div class="row-between" style="gap: 10px; flex-wrap: wrap">
         <div>
-          <div class="hub-title">后端引擎接入与能力确认中心</div>
+          <div class="hub-title">统一后端引擎注册表（engines.yaml 单一真相源）</div>
           <div class="muted" style="font-size: 11.5px; margin-top: 3px">
-            {{ settings.engines.length }} 个后端 · {{ confirmedTotal }}/{{ capTotal }} 项能力已确认 · 网关 {{ gatewayUrl }}
+            {{ props.engines.length }} 个后端（engines.yaml 已登记 {{ registryCount }} · runtime/ 自动扫描 {{ autoScannedCount }}）· {{ confirmedTotal }}/{{ capTotal }} 项能力已确认 · 网关 {{ gatewayUrl }}
           </div>
         </div>
         <div class="row" style="gap: 6px; flex-wrap: wrap">
-          <button class="tactile-btn btn-sm" :disabled="scanning" @click="scanLocal">
-            <Radar :size="13" /><span>{{ scanning ? "正在扫描..." : "扫描本机引擎" }}</span>
+          <button class="tactile-btn btn-sm" :disabled="refreshing" @click="refreshFromDisk">
+            <Radar :size="13" /><span>{{ refreshing ? "正在刷新..." : "实时刷新磁盘" }}</span>
           </button>
           <button class="tactile-btn btn-sm" :disabled="probingAll || !!probingId" @click="probeAll">
             <RefreshCw :size="13" /><span>{{ probingAll ? "正在探测..." : "全部探测确认" }}</span>
           </button>
-          <button class="tactile-btn btn-sm is-primary" @click="openCreate">
-            <Plus :size="13" /><span>接入新后端</span>
+          <button class="tactile-btn btn-sm is-primary" @click="openCreateEngine">
+            <Plus :size="13" /><span>新增引擎</span>
           </button>
         </div>
       </div>
@@ -640,29 +761,58 @@ function statusGlyph(capability: EngineCapability): string {
         >
           {{ chip.label }} · {{ chip.count }}
         </button>
-        <input v-model="query" class="input-box" style="max-width: 220px; margin-left: auto" placeholder="搜索引擎 / 能力 / 端点" />
+        <input v-model="query" class="input-box" style="max-width: 220px; margin-left: auto" placeholder="搜索引擎 / ID / 绑定模型" />
       </div>
     </div>
 
-    <!-- ── engine cards grid ─────────────────────────────────────── -->
     <div class="grid-2 scroll-y" style="gap: 10px; align-content: start">
-      <div v-for="eng in filteredEngines" :key="eng.id" class="glass-card eng-card">
+      <div v-for="eng in filteredEngines" :key="eng.id" class="glass-card eng-card" :class="{ 'is-disabled': !eng.enabled }">
         <div class="row-between" style="gap: 8px; flex-wrap: wrap">
-          <div class="row" style="gap: 7px">
-            <span class="live-dot" :class="{ 'is-on': probes[eng.id]?.ok, 'is-off': probes[eng.id] && !probes[eng.id]?.ok }"></span>
+          <div class="row" style="gap: 7px; flex-wrap: wrap">
+            <span
+              class="live-dot"
+              :class="{
+                'is-on': eng.status === 'ready',
+                'is-off': eng.status === 'binary_missing',
+              }"
+              :title="healthLabel(eng)"
+            ></span>
             <div style="font-weight: 700; font-size: 13.5px">{{ eng.name }}</div>
-            <span class="tag" v-if="eng.engineFamily">{{ eng.engineFamily }}</span>
+            <span class="tag mono">{{ eng.id }}</span>
             <span class="tag is-selfquant" v-if="eng.version">{{ eng.version }}</span>
           </div>
-          <span class="pill" :class="eng.integrationMode === 'managed-process' ? 'pill-accent' : 'pill-muted'">
-            {{ eng.integrationMode === "managed-process" ? "本地进程" : "外部端口" }}
-          </span>
+          <div class="row" style="gap: 5px">
+            <span class="pill" :class="eng.status === 'ready' ? 'pill-accent' : 'pill-muted'">
+              {{
+                eng.source === "registry"
+                  ? eng.integrationMode === "external-port"
+                    ? "engines.yaml · 外部端口"
+                    : "engines.yaml"
+                  : "runtime/ 自动扫描"
+              }} · {{ healthLabel(eng) }}
+            </span>
+          </div>
         </div>
 
         <div class="oled-screen" style="margin-top: 8px">
-          <div>{{ joinUrl(eng.baseUrl, eng.modelsPath) || "未配置端点" }}</div>
-          <div class="muted">{{ eng.executablePath || eng.configDir || "—" }}</div>
-          <div style="margin-top: 4px">{{ probes[eng.id]?.text || "待探测 · 尚未执行协议确认" }}</div>
+          <div>{{ eng.executablePath || joinUrl(eng.baseUrl, eng.modelsPath) || "未配置路径" }}</div>
+          <div v-if="eng.wrapperScriptPath" class="muted">控制入口: {{ eng.wrapperScriptPath }}</div>
+          <div style="margin-top: 4px">{{ probes[eng.id]?.text || eng.notes || "实时就绪 · 点击「探测确认」校验端点能力" }}</div>
+        </div>
+
+        <!-- Bidirectional bound models from gateway.yaml -->
+        <div class="bound-row" style="margin-top: 8px">
+          <span class="bound-label">绑定模型 ({{ eng.boundModels.length }}):</span>
+          <button
+            v-for="mid in eng.boundModels"
+            :key="mid"
+            class="bound-chip"
+            title="点击跳转到对应模型卡"
+            @click="emit('openModel', mid)"
+          >
+            {{ mid }}
+          </button>
+          <span v-if="!eng.boundModels.length" class="muted" style="font-size: 11px">备用运行时（当前无绑定模型卡）</span>
         </div>
 
         <div class="cap-row" style="margin-top: 8px">
@@ -678,10 +828,18 @@ function statusGlyph(capability: EngineCapability): string {
             <span>{{ c.name }}</span>
             <span class="cap-cat">{{ c.category }}</span>
           </button>
-          <span v-if="!(eng.capabilities || []).length" class="muted" style="font-size: 11.5px">尚未声明能力，点击「编辑」补充</span>
         </div>
 
         <div class="row engine-actions" style="margin-top: 9px">
+          <button
+            class="tactile-btn btn-sm"
+            :class="{ 'btn-danger': !eng.enabled }"
+            :disabled="togglingId === eng.id"
+            :title="eng.enabled ? '停用后网关将严格拒绝拉起其绑定模型' : '重新启用该后端引擎'"
+            @click="toggleEnabled(eng)"
+          >
+            <Power :size="12" /><span>{{ eng.enabled ? "已启用" : "已停用" }}</span>
+          </button>
           <button class="tactile-btn btn-sm" :disabled="probingId === eng.id" @click="probeEngine(eng)">
             <Activity :size="12" /><span>探测确认</span>
           </button>
@@ -695,82 +853,162 @@ function statusGlyph(capability: EngineCapability): string {
             <Server :size="12" /><span>添加模型卡</span>
           </button>
           <button class="tactile-btn btn-sm" @click="openEdit(eng)"><Pencil :size="12" /><span>编辑</span></button>
-          <button class="tactile-btn btn-sm btn-danger" @click="removeEngine(eng)"><Trash2 :size="12" /><span>移除</span></button>
+          <button
+            v-if="eng.source === 'registry'"
+            class="tactile-btn btn-sm btn-danger"
+            :disabled="eng.boundModels.length > 0"
+            :title="eng.boundModels.length > 0 ? `仍有 ${eng.boundModels.length} 个模型绑定于此，请先在模型页解绑或迁移` : '从 engines.yaml 移除该引擎'"
+            @click="removeRegisteredEngine(eng)"
+          >
+            <Trash2 :size="12" /><span>移除</span>
+          </button>
         </div>
       </div>
 
       <div v-if="!filteredEngines.length" class="glass-card" style="padding: 22px; text-align: center">
         <div style="font-weight: 700; font-size: 13.5px">当前筛选下没有匹配的后端引擎</div>
-        <div class="muted" style="font-size: 11.5px; margin-top: 4px">试试「扫描本机引擎」，或点击「接入新后端」登记一个端口。</div>
+        <div class="muted" style="font-size: 11.5px; margin-top: 4px">点击「实时刷新磁盘」同步 engines.yaml 与 runtime/ 目录，或点击「新增引擎」直接热插拔接入任意新后端。</div>
       </div>
     </div>
 
-    <!-- ── add / edit engine drawer ───────────────────────────────── -->
+    <!-- Unified engine add/edit drawer (managed-process & external-port) -->
     <div v-if="panelOpen" class="hub-overlay" @click.self="panelOpen = false">
       <div class="glass-card hub-drawer">
         <div class="row-between">
           <div>
-            <div class="hub-title">{{ editingId ? "编辑后端引擎" : "接入新后端引擎" }}</div>
-            <div class="muted" style="font-size: 11.5px">预置模板仅填充初始值，所有字段均可自由改写</div>
+            <div class="hub-title">
+              {{
+                editingId
+                  ? `编辑引擎 · ${draft.name}`
+                  : editingSource === "auto-scanned"
+                    ? `纳管自动扫描引擎 · ${draft.name}`
+                    : "新增后端引擎（写入 engines.yaml）"
+              }}
+            </div>
+            <div class="muted" style="font-size: 11.5px">
+              所有本地受管进程与外部端口引擎均热插拔持久化于 engines.yaml，无需重新编译客户端
+            </div>
           </div>
           <button class="icon-x" @click="panelOpen = false"><X :size="15" /></button>
         </div>
 
-        <div class="preset-row">
-          <button v-for="p in PRESETS" :key="p.id" class="chip-btn" :title="p.hint" @click="applyPreset(p)">{{ p.label }}</button>
+        <div class="row" style="gap: 6px; flex-wrap: wrap">
+          <button
+            class="filter-chip"
+            :class="{ 'is-active': draft.integrationMode === 'managed-process' }"
+            @click="switchDraftMode('managed-process')"
+          >
+            本机受管进程 (managed-process)
+          </button>
+          <button
+            class="filter-chip"
+            :class="{ 'is-active': draft.integrationMode === 'external-port' }"
+            @click="switchDraftMode('external-port')"
+          >
+            外部端口服务 (external-port)
+          </button>
+        </div>
+
+        <div v-if="draft.integrationMode === 'external-port' && !editingId" class="preset-row">
+          <button v-for="p in EXTERNAL_PRESETS" :key="p.id" class="chip-btn" :title="p.hint" @click="applyExternalPreset(p)">
+            {{ p.label }}
+          </button>
         </div>
 
         <div class="scroll-y" style="display: flex; flex-direction: column; gap: 10px">
           <div class="grid-2">
-            <div><div class="field-label">引擎名称</div><input v-model="draft.name" class="input-box" placeholder="NInfer 推理后端" /></div>
-            <div><div class="field-label">引擎家族 (engineFamily)</div><input v-model="draft.engineFamily" class="input-box" placeholder="NInfer / Strata / llama.cpp" /></div>
-            <div><div class="field-label">版本 (留空或自动识别)</div><input v-model="draft.version" class="input-box" placeholder="自动识别" /></div>
             <div>
-              <div class="field-label">接入方式</div>
-              <select v-model="draft.integrationMode" class="select-box">
-                <option value="managed-process">managed-process · 受管本地进程</option>
-                <option value="external-port">external-port · 外部常驻端口</option>
-              </select>
+              <div class="field-label">引擎 ID（gateway.yaml 绑定键）</div>
+              <input v-model="draft.id" class="input-box mono" :disabled="Boolean(editingId)" placeholder="basalt-ada / comfyui" />
             </div>
             <div>
-              <div class="field-label">配置形式</div>
+              <div class="field-label">引擎名称</div>
+              <input v-model="draft.name" class="input-box" placeholder="Basalt-Ada 引擎" />
+            </div>
+            <div>
+              <div class="field-label">引擎家族</div>
+              <input v-model="draft.engineFamily" class="input-box" placeholder="Basalt / Seppia / ComfyUI" />
+            </div>
+            <div>
+              <div class="field-label">配置风格</div>
               <select v-model="draft.configStyle" class="select-box">
-                <option value="json-config">json-config · 配置文件</option>
-                <option value="cli-args">cli-args · 命令行参数</option>
-                <option value="external-api">external-api · 外部接口</option>
+                <option value="cli-args">cli-args（命令行参数）</option>
+                <option value="json-config">json-config（JSON 配置文件）</option>
+                <option value="external-api">external-api（外部 HTTP/WS API）</option>
               </select>
             </div>
-            <div><div class="field-label">Base URL</div><input v-model="draft.baseUrl" class="input-box" placeholder="http://127.0.0.1:18204" /></div>
-            <div><div class="field-label">健康路径</div><input v-model="draft.healthPath" class="input-box" placeholder="/health" /></div>
-            <div><div class="field-label">模型列表路径</div><input v-model="draft.modelsPath" class="input-box" placeholder="/v1/models" /></div>
-            <div>
-              <div class="field-label">可执行文件</div>
-              <div class="row">
-                <input v-model="draft.executablePath" class="input-box" placeholder="runtime\\engine\\server.exe" />
-                <button class="tactile-btn btn-sm" @click="pickFile('executable')"><FolderOpen :size="12" /></button>
+          </div>
+
+          <template v-if="draft.integrationMode === 'managed-process'">
+            <div class="oled-screen" v-if="draft.executablePath || draft.version">
+              <div>实时解析版本: {{ draft.version || "—" }}</div>
+              <div class="muted">当前命中可执行: {{ draft.executablePath || "未命中（保存后按相对规则实时解析）" }}</div>
+              <div v-if="draft.wrapperScriptPath" class="muted">控制脚本: {{ draft.wrapperScriptPath }}</div>
+            </div>
+
+            <div class="grid-2">
+              <div>
+                <div class="field-label">runtime/ 目录匹配规则 (dirGlob，留空则使用固定可执行路径)</div>
+                <input v-model="discForm.dirGlob" class="input-box mono" placeholder="basalt-ada 或 llama-b*" />
+              </div>
+              <div>
+                <div class="field-label">相对配置目录 (configDir，可选)</div>
+                <input v-model="discForm.configDir" class="input-box mono" placeholder="config" />
+              </div>
+              <div>
+                <div class="field-label">相对可执行候选 (逗号分隔，支持单段 *)</div>
+                <input v-model="discForm.exeCandidatesText" class="input-box mono" placeholder="bin/basalt.exe, basalt.exe" />
+              </div>
+              <div>
+                <div class="field-label">相对控制脚本候选 (可选，逗号分隔)</div>
+                <input v-model="discForm.wrapperCandidatesText" class="input-box mono" placeholder="serve/server.py" />
               </div>
             </div>
-            <div>
-              <div class="field-label">包装脚本</div>
+
+            <div v-if="!discForm.dirGlob.trim()">
+              <div class="field-label">固定可执行文件路径（仅在 dirGlob 留空时生效）</div>
               <div class="row">
-                <input v-model="draft.wrapperScriptPath" class="input-box" placeholder="start.ps1 / launch.sh" />
-                <button class="tactile-btn btn-sm" @click="pickFile('wrapper')"><FolderOpen :size="12" /></button>
+                <input v-model="draft.executablePath" class="input-box mono" placeholder="指向具体 .exe 或启动脚本" />
+                <button class="tactile-btn btn-sm" @click="pickManagedExe"><FolderOpen :size="12" /></button>
               </div>
             </div>
-            <div>
-              <div class="field-label">JSON 配置目录</div>
-              <div class="row">
-                <input v-model="draft.configDir" class="input-box" placeholder="configs\\ninfer" />
-                <button class="tactile-btn btn-sm" @click="pickDir"><FolderOpen :size="12" /></button>
+
+            <div class="grid-2">
+              <div>
+                <div class="field-label">启动命令模板</div>
+                <input v-model="draft.cmdTemplate" class="input-box mono" placeholder='"{exe}" serve {model} --host {host} --port {port}' />
+              </div>
+              <div>
+                <div class="field-label">默认健康检查端点</div>
+                <input v-model="draft.defaultCheckEndpoint" class="input-box mono" placeholder="/health" />
+              </div>
+              <div>
+                <div class="field-label">CLI 帮助参数 (helpFlag)</div>
+                <input v-model="draft.helpFlag" class="input-box mono" placeholder="--help" />
+              </div>
+              <div>
+                <div class="field-label">CLI 版本参数 (versionFlag)</div>
+                <input v-model="draft.versionFlag" class="input-box mono" placeholder="--version" />
               </div>
             </div>
-            <div><div class="field-label">备注</div><input v-model="draft.notes" class="input-box" placeholder="接入说明 / 特殊参数" /></div>
+          </template>
+
+          <div v-else class="grid-2">
+            <div><div class="field-label">Base URL</div><input v-model="draft.baseUrl" class="input-box mono" placeholder="http://127.0.0.1:8188" /></div>
+            <div><div class="field-label">健康路径</div><input v-model="draft.healthPath" class="input-box mono" placeholder="/health" /></div>
+            <div><div class="field-label">模型列表路径</div><input v-model="draft.modelsPath" class="input-box mono" placeholder="/v1/models" /></div>
+            <div><div class="field-label">默认健康检查端点</div><input v-model="draft.defaultCheckEndpoint" class="input-box mono" placeholder="/v1/models" /></div>
           </div>
 
           <div>
-            <div class="row-between" style="margin-bottom: 6px">
-              <div class="sub-label" style="margin: 0">能力声明与确认方式</div>
-              <div class="row" style="gap: 5px">
+            <div class="field-label">备注</div>
+            <input v-model="draft.notes" class="input-box" placeholder="接入说明 / 特殊参数" />
+          </div>
+
+          <div>
+            <div class="row-between" style="margin-bottom: 6px; flex-wrap: wrap; gap: 6px">
+              <div class="sub-label" style="margin: 0">能力声明与探测方式</div>
+              <div class="row" style="gap: 5px; flex-wrap: wrap">
                 <button v-for="c in CATEGORIES" :key="c.id" class="chip-btn" :class="{ active: draft.capabilities.some((x) => x.category === c.id) }" @click="toggleCapRow(c.id)">
                   {{ c.zh }}
                 </button>
@@ -789,7 +1027,7 @@ function statusGlyph(capability: EngineCapability): string {
                     <select v-model="c.probeMethod" class="select-box" style="width: 108px; flex-shrink: 0">
                       <option v-for="m in PROBE_METHODS" :key="m" :value="m">{{ m }}</option>
                     </select>
-                    <input v-model="c.probePayload" class="input-box" placeholder="期望命中字段 (choices / text / audio)" />
+                    <input v-model="c.probePayload" class="input-box" placeholder="期望命中字段" />
                     <button class="tactile-btn btn-sm btn-danger" @click="draft.capabilities.splice(i, 1)"><Trash2 :size="12" /></button>
                   </div>
                 </div>
@@ -800,12 +1038,12 @@ function statusGlyph(capability: EngineCapability): string {
 
         <div class="row" style="justify-content: flex-end">
           <button class="tactile-btn" @click="panelOpen = false">取消</button>
-          <button class="tactile-btn is-primary" @click="saveDraft">{{ editingId ? "保存修改" : "接入后端" }}</button>
+          <button class="tactile-btn is-primary" @click="saveDraft">保存</button>
         </div>
       </div>
     </div>
 
-    <!-- ── unified capability verification modal ──────────────────── -->
+    <!-- Unified capability verification modal -->
     <div v-if="verifyOpen && verifyEngine && verifyCap" class="hub-overlay is-center" @click.self="verifyOpen = false">
       <div class="glass-card hub-modal">
         <div class="row-between">
@@ -825,10 +1063,10 @@ function statusGlyph(capability: EngineCapability): string {
           </div>
           <div>
             <div class="field-label">请求 URL</div>
-            <input v-model="verify.url" class="input-box" :disabled="verify.method === 'SCRIPT'" placeholder="http://127.0.0.1:18204/v1/chat/completions" />
+            <input v-model="verify.url" class="input-box" :disabled="verify.method === 'SCRIPT'" placeholder="http://127.0.0.1:8848/v1/chat/completions" />
           </div>
           <div v-if="verify.method === 'POST_MULTIPART'">
-            <div class="field-label">本地音视频 / 图片文件</div>
+            <div class="field-label">本地文件</div>
             <div class="row">
               <input v-model="verify.filePath" class="input-box" placeholder="选择文件用于 multipart 上传" />
               <button class="tactile-btn btn-sm" @click="pickVerifyFile"><FolderOpen :size="12" /></button>
@@ -853,10 +1091,10 @@ function statusGlyph(capability: EngineCapability): string {
 
         <div v-if="verify.method === 'POST_JSON' || verify.method === 'WS'">
           <div class="row-between" style="margin-bottom: 5px">
-            <div class="field-label" style="margin: 0">JSON Payload（按能力类型自动生成起始模板）</div>
+            <div class="field-label" style="margin: 0">JSON Payload</div>
             <select class="select-box" style="width: 200px" @change="useModel(($event.target as HTMLSelectElement).value)">
               <option value="">套用模型…</option>
-              <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name }}</option>
+              <option v-for="m in models" :key="m.id" :value="m.id">{{ m.id }}</option>
             </select>
           </div>
           <textarea v-model="verify.payload" rows="9" class="textarea-box selectable" spellcheck="false"></textarea>
@@ -889,7 +1127,7 @@ function statusGlyph(capability: EngineCapability): string {
       </div>
     </div>
 
-    <!-- ── CLI flags introspection modal ─────────────────────────── -->
+    <!-- CLI flags introspection modal -->
     <div v-if="cliOpen && cliEngine" class="hub-overlay is-center" @click.self="cliOpen = false">
       <div class="glass-card hub-modal">
         <div class="row-between">
@@ -929,209 +1167,54 @@ function statusGlyph(capability: EngineCapability): string {
 </template>
 
 <style scoped>
-.hub-head {
-  padding: 13px 15px;
-}
-
-.hub-title {
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.eng-card {
-  padding: 13px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.live-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--muted);
-  box-shadow: 0 0 0 2px var(--panel-recess);
-  flex-shrink: 0;
-}
-
-.live-dot.is-on {
-  background: var(--ok);
-  box-shadow: 0 0 8px var(--ok-soft);
-}
-
-.live-dot.is-off {
-  background: var(--danger);
-}
-
-.cap-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.cap-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
+.hub-head { padding: 13px 15px; }
+.hub-title { font-size: 15px; font-weight: 700; }
+.eng-card { padding: 13px 14px; display: flex; flex-direction: column; gap: 2px; transition: opacity 0.18s ease; }
+.eng-card.is-disabled { opacity: 0.72; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 2px var(--panel-recess); flex-shrink: 0; }
+.live-dot.is-on { background: var(--ok); box-shadow: 0 0 8px var(--ok-soft); }
+.live-dot.is-off { background: var(--danger); }
+.bound-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.bound-label { font-size: 11px; color: var(--muted); font-weight: 600; }
+.bound-chip {
+  padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
   font-family: var(--font-mono);
-  border: 1px solid var(--panel-border);
-  background: var(--panel-recess);
-  color: var(--muted);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
   cursor: pointer;
+}
+.bound-chip:hover { filter: brightness(1.12); }
+.cap-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.cap-pill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px;
+  font-size: 11px; font-family: var(--font-mono); border: 1px solid var(--panel-border);
+  background: var(--panel-recess); color: var(--muted); cursor: pointer;
   transition: all var(--dur-fast) var(--ease-out);
 }
-
-.cap-pill:hover {
-  border-color: var(--accent-border);
-}
-
-.cap-pill.is-ok {
-  color: var(--ok);
-  border-color: rgba(16, 185, 129, 0.38);
-  background: var(--ok-soft);
-}
-
-.cap-pill.is-wait {
-  color: var(--muted);
-}
-
-.cap-pill.is-bad {
-  color: var(--danger);
-  border-color: rgba(239, 68, 68, 0.38);
-  background: var(--danger-soft);
-}
-
-.cap-pill.is-gold {
-  color: var(--warn);
-  border-color: rgba(245, 158, 11, 0.38);
-  background: var(--warn-soft);
-}
-
-.cap-glyph {
-  font-weight: 700;
-}
-
-.cap-cat {
-  font-size: 9.5px;
-  opacity: 0.72;
-}
-
-.engine-actions {
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.field-label {
-  font-size: 11.5px;
-  color: var(--muted);
-  margin-bottom: 5px;
-}
-
-.sub-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.preset-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.cap-editor-list {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.cap-editor-row {
-  padding: 10px;
-  border-radius: calc(var(--panel-radius) - 2px);
-  border: 1px dashed var(--panel-border);
-  background: var(--panel-recess);
-}
-
-.verify-result {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.flag-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11.5px;
-}
-
-.flag-table th {
-  text-align: left;
-  padding: 6px 8px;
-  font-size: 11px;
-  color: var(--muted);
-  border-bottom: 1px solid var(--panel-border);
-  position: sticky;
-  top: 0;
-  background: var(--panel-bg);
-}
-
-.flag-table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--panel-border);
-  vertical-align: top;
-  line-height: 1.5;
-}
-
-.hub-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-  display: flex;
-  justify-content: flex-end;
-  background: rgba(4, 7, 12, 0.55);
-  backdrop-filter: blur(6px);
-  padding: 12px;
-}
-
-.hub-overlay.is-center {
-  justify-content: center;
-  align-items: center;
-}
-
-.hub-drawer {
-  width: min(820px, 100%);
-  max-height: 100%;
-  overflow: hidden;
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.hub-modal {
-  width: min(900px, 100%);
-  max-height: 92vh;
-  overflow-y: auto;
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-}
-
-.icon-x {
-  appearance: none;
-  background: transparent;
-  border: none;
-  color: var(--muted);
-  cursor: pointer;
-  padding: 0 2px;
-  line-height: 1;
-}
-
-.icon-x:hover {
-  color: var(--accent);
-}
+.cap-pill:hover { border-color: var(--accent-border); }
+.cap-pill.is-ok { color: var(--ok); border-color: rgba(16, 185, 129, 0.38); background: var(--ok-soft); }
+.cap-pill.is-wait { color: var(--muted); }
+.cap-pill.is-bad { color: var(--danger); border-color: rgba(239, 68, 68, 0.38); background: var(--danger-soft); }
+.cap-pill.is-gold { color: var(--warn); border-color: rgba(245, 158, 11, 0.38); background: var(--warn-soft); }
+.cap-glyph { font-weight: 700; }
+.cap-cat { font-size: 9.5px; opacity: 0.72; }
+.engine-actions { flex-wrap: wrap; gap: 6px; }
+.field-label { font-size: 11.5px; color: var(--muted); margin-bottom: 5px; }
+.sub-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.preset-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.cap-editor-list { display: flex; flex-direction: column; gap: 9px; }
+.cap-editor-row { padding: 10px; border-radius: calc(var(--panel-radius) - 2px); border: 1px dashed var(--panel-border); background: var(--panel-recess); }
+.verify-result { display: flex; flex-direction: column; gap: 6px; }
+.flag-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.flag-table th { text-align: left; padding: 6px 8px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--panel-border); position: sticky; top: 0; background: var(--panel-bg); }
+.flag-table td { padding: 6px 8px; border-bottom: 1px solid var(--panel-border); vertical-align: top; line-height: 1.5; }
+.hub-overlay { position: fixed; inset: 0; z-index: 70; display: flex; justify-content: flex-end; background: rgba(4, 7, 12, 0.55); backdrop-filter: blur(6px); padding: 12px; }
+.hub-overlay.is-center { justify-content: center; align-items: center; }
+.hub-drawer { width: min(820px, 100%); max-height: 100%; overflow: hidden; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.hub-modal { width: min(900px, 100%); max-height: 92vh; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 11px; }
+.icon-x { appearance: none; background: transparent; border: none; color: var(--muted); cursor: pointer; padding: 0 2px; line-height: 1; }
+.icon-x:hover { color: var(--accent); }
 </style>

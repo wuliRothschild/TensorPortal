@@ -18,14 +18,10 @@ import {
 } from "./services/api";
 import { bridge } from "./services/bridge";
 import { ensurePlaygroundModel, setPlaygroundSelection } from "./services/playgroundStore";
-import { THEME_PRESETS, applyThemePresetDefaults } from "./services/themes";
+import { THEME_PRESETS } from "./services/themes";
 import type {
   ActivityRow,
   AppSettings,
-  BackendEngine,
-  CapabilityProbeMethod,
-  CapabilityStatus,
-  EngineCapability,
   GatewayStatus,
   GpuSample,
   HardwareInfo,
@@ -33,21 +29,17 @@ import type {
   ModelEntry,
   ResolvedGatewayPaths,
   TabId,
-  ThemePreset,
   ToastItem,
+  UnifiedEngineInfo,
 } from "./types";
 
 const isTauriRuntime = Boolean(
   typeof window !== "undefined" && (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
 );
 
-const initialPreviewQs = !isTauriRuntime && typeof window !== "undefined"
-  ? new URLSearchParams(window.location.search)
-  : null;
-const initialPreviewTab = (initialPreviewQs?.get("previewTab") || "models") as TabId;
-
-const activeTab = ref<TabId>(initialPreviewTab);
+const activeTab = ref<TabId>("models");
 const settings = ref<AppSettings | null>(null);
+const engines = ref<UnifiedEngineInfo[]>([]);
 const resolvedPaths = ref<ResolvedGatewayPaths | null>(null);
 const gatewayStatus = ref<GatewayStatus | null>(null);
 const autostartEnabled = ref(false);
@@ -57,11 +49,7 @@ const appMemoryMb = ref(0);
 const version = ref("-");
 const models = ref<ModelEntry[]>([]);
 const selectedModelId = ref("");
-
-/** Engine Hub -> ModelsView 的跨视图新建请求（Engines 卡片「为此引擎新建模型」）。 */
-const pendingCreateEngine = ref<BackendEngine | null>(null);
-/** 浏览器预览/深链：常开模型 YAML 预览编辑器（?previewEditor=1）。 */
-const previewEditorModal = ref(false);
+const pendingCreateEngine = ref<UnifiedEngineInfo | null>(null);
 
 const hardware = ref<HardwareInfo>({});
 const gpuHistory = ref<GpuSample[]>([]);
@@ -157,6 +145,15 @@ const showArtBackdrop = computed(() =>
   Boolean(settings.value?.appearance.artBackdrop) && !wallpaperDataUrl.value
 );
 
+async function refreshEngines() {
+  if (!isTauriRuntime) return;
+  try {
+    engines.value = await bridge.listUnifiedEngines();
+  } catch {
+    // keep current list on transient IPC error
+  }
+}
+
 async function refreshSnapshot() {
   if (!isTauriRuntime) return;
   try {
@@ -171,6 +168,9 @@ async function refreshSnapshot() {
     if (snap) {
       version.value = snap.version;
       models.value = snap.models;
+      if (snap.engines.length) {
+        engines.value = snap.engines;
+      }
       hardware.value = snap.hardware;
       gpuHistory.value = snap.gpuStats;
       stats.value = snap.stats;
@@ -179,6 +179,8 @@ async function refreshSnapshot() {
         selectedModelId.value = snap.models[0].id;
       }
       ensurePlaygroundModel(snap.models);
+    } else {
+      await refreshEngines();
     }
   } catch {
     // quiet during transient startup
@@ -217,20 +219,27 @@ function connectLogs(force = false) {
 }
 
 async function handleSaveSettings(next: AppSettings) {
-  if (!isTauriRuntime) {
-    settings.value = next;
-    await applyAppearanceVars(next);
-    return;
-  }
+  if (!isTauriRuntime) return;
   try {
     const saved = await bridge.saveSettings(next);
     settings.value = saved;
     resolvedPaths.value = await bridge.resolveGatewayPaths(saved);
     await applyAppearanceVars(saved);
+    await refreshEngines();
     connectLogs();
   } catch (e) {
     pushToast("error", `保存配置失败: ${String(e)}`);
   }
+}
+
+async function handleEnginesUpdated(nextList: UnifiedEngineInfo[]) {
+  engines.value = nextList;
+  await refreshSnapshot();
+}
+
+function handleJumpToModel(modelId: string) {
+  selectedModelId.value = modelId;
+  activeTab.value = "models";
 }
 
 async function handleLoadModel(id: string) {
@@ -320,286 +329,18 @@ async function handleStopGateway() {
   }
 }
 
-/* ---------------------------------------------------------------------------
- * Browser preview fixtures: Engine Hub registry (multi-backend capability map)
- * -------------------------------------------------------------------------*/
-
-function previewCap(
-  id: string,
-  name: string,
-  category: string,
-  endpointPath: string,
-  probeMethod: CapabilityProbeMethod,
-  status: CapabilityStatus,
-  evidence: string,
-  probePayload = ""
-): EngineCapability {
-  return {
-    id,
-    name,
-    category,
-    endpointPath,
-    probeMethod,
-    probePayload,
-    confirmed: status === "confirmed",
-    status,
-    evidence,
-    lastCheckedAt: "2026-02-18T09:24:00Z",
-  };
-}
-
-function previewEngine(
-  id: string,
-  name: string,
-  engineFamily: string,
-  version: string,
-  baseUrl: string,
-  healthPath: string,
-  capabilities: EngineCapability[],
-  opts: Partial<BackendEngine> = {}
-): BackendEngine {
-  return {
-    id,
-    name,
-    engineFamily,
-    version,
-    integrationMode: "managed-process",
-    configStyle: "json-config",
-    executablePath: `runtime\\${id}\\${id}.exe`,
-    wrapperScriptPath: "",
-    workingDir: `runtime\\${id}`,
-    configDir: `runtime\\${id}`,
-    baseUrl,
-    healthPath,
-    modelsPath: "/v1/models",
-    helpFlag: "--help",
-    versionFlag: "--version",
-    defaultCheckEndpoint: healthPath,
-    cmdTemplate: `{exe} --config config.json`,
-    envDefaults: { CUDA_VISIBLE_DEVICES: "0" },
-    capabilities,
-    enabled: true,
-    notes: "",
-    ...opts,
-  };
-}
-
-function buildPreviewEngines(): BackendEngine[] {
-  return [
-    previewEngine(
-      "ninfer",
-      "NInfer",
-      "NInfer",
-      "sm_89 + KVMem v3",
-      "http://127.0.0.1:18204",
-      "/v1/models",
-      [
-        previewCap("ninfer-text", "指令 / 推理 Chat", "text", "/v1/chat/completions", "POST", "confirmed", "200 OK · first token 210ms", '{"model":"__MODEL__","messages":[{"role":"user","content":"ping"}]}'),
-        previewCap("ninfer-vision", "多模态视觉理解", "vision", "/v1/chat/completions", "POST", "confirmed", "200 OK · image_url accepted", '{"model":"__MODEL__","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}]}]}'),
-        previewCap("ninfer-translate", "翻译流水线", "translate", "/v1/chat/completions", "POST", "manual", "手工验证通过 · 多语种翻译端点"),
-        previewCap("ninfer-asr", "语音识别（离线脚本）", "asr", "/v1/audio/transcriptions", "POST", "unknown", "尚未探针 · 端口未监听"),
-        previewCap("ninfer-tts", "语音合成", "tts", "/v1/audio/speech", "POST", "unknown", "尚未探针"),
-      ],
-      { configStyle: "json-config", envDefaults: { CUDA_VISIBLE_DEVICES: "0", NINFER_KV_MEM: "128K" } }
-    ),
-    previewEngine(
-      "strata",
-      "Strata",
-      "Strata",
-      "0.1.70",
-      "http://127.0.0.1:18210",
-      "/v1/models",
-      [
-        previewCap("strata-text", "指令 / 推理 Chat", "text", "/v1/chat/completions", "POST", "confirmed", "200 OK · 1640 tok/s prefill"),
-        previewCap("strata-vision", "弹性显存视觉驻留", "vision", "/v1/chat/completions", "POST", "confirmed", "200 OK · gpu-elastic residency"),
-        previewCap("strata-embed", "向量嵌入", "embedding", "/v1/embeddings", "POST", "unknown", "尚未探针 · 端点待确认"),
-        previewCap("strata-image", "图像生成", "image", "/v1/images/generations", "POST", "unknown", "尚未探针 · 需 diffusion 后端"),
-        previewCap("strata-video", "视频生成", "video", "/v1/videos/generations", "POST", "unknown", "尚未探针 · 需 diffusion 后端"),
-      ],
-      { configStyle: "cli-args", envDefaults: { STRATA_KV_CACHE: "int8" } }
-    ),
-    previewEngine(
-      "polystrata",
-      "PolyStrata",
-      "PolyStrata",
-      "0.19.poly1",
-      "http://127.0.0.1:18216",
-      "/v1/models",
-      [
-        previewCap("polystrata-text", "多专家混合 Chat", "text", "/v1/chat/completions", "POST", "confirmed", "200 OK · 8 parallel slots"),
-        previewCap("polystrata-vision", "视觉驻留推理", "vision", "/v1/chat/completions", "POST", "manual", "ICEv2 25G 手工验证通过"),
-        previewCap("polystrata-asr-stream", "流式语音识别", "asr-stream", "/v1/audio/stream", "WS", "unknown", "WS 握手未验证"),
-        previewCap("polystrata-translate", "流式翻译", "translate", "/v1/chat/completions", "POST", "unknown", "尚未探针"),
-      ],
-      { configStyle: "cli-args", envDefaults: { STRATA_ICE: "v2" } }
-    ),
-    previewEngine(
-      "llamacpp",
-      "llama.cpp",
-      "llama.cpp",
-      "b4821",
-      "http://127.0.0.1:18220",
-      "/health",
-      [
-        previewCap("llamacpp-text", "GGUF Chat", "text", "/v1/chat/completions", "POST", "confirmed", "200 OK · 96 tok/s"),
-        previewCap("llamacpp-translate", "本地翻译", "translate", "/v1/chat/completions", "POST", "manual", "手工验证 · GGUF dialogue"),
-        previewCap("llamacpp-asr", "whisper.cpp 转写", "asr", "/v1/audio/transcriptions", "POST", "unknown", "尚未探针"),
-        previewCap("llamacpp-tts", "Piper TTS", "tts", "/v1/audio/speech", "POST", "unknown", "尚未探针"),
-        previewCap("llamacpp-embed", "GGUF 嵌入", "embedding", "/v1/embeddings", "POST", "confirmed", "200 OK · 1024 dim"),
-      ],
-      { configStyle: "cli-args", helpFlag: "--help", versionFlag: "--version" }
-    ),
-    previewEngine(
-      "audiocpp",
-      "audio.cpp",
-      "audio.cpp",
-      "0.7.2",
-      "http://127.0.0.1:18224",
-      "/health",
-      [
-        previewCap("audiocpp-asr", "离线语音识别", "asr", "/v1/audio/transcriptions", "POST", "confirmed", "200 OK · 1.4x realtime", '{"model":"__MODEL__","file":"@audio"}'),
-        previewCap("audiocpp-asr-stream", "实时流式识别", "asr-stream", "/v1/audio/stream", "WS", "confirmed", "WS 101 · partial frames ok"),
-        previewCap("audiocpp-tts", "神经语音合成", "tts", "/v1/audio/speech", "POST", "confirmed", "200 OK · audio/mpeg 48kHz"),
-        previewCap("audiocpp-translate", "语音同传翻译", "translate", "/v1/audio/translate", "POST", "manual", "手工验证 · 中英互译"),
-        previewCap("audiocpp-video", "音轨分离 / 视频音轨", "video", "/v1/video/audio", "POST", "unknown", "尚未探针"),
-      ],
-      { integrationMode: "external-port", configStyle: "external-api", executablePath: "", envDefaults: {} }
-    ),
-    previewEngine(
-      "comfyui",
-      "ComfyUI",
-      "ComfyUI",
-      "0.3.40",
-      "http://127.0.0.1:18228",
-      "/system_stats",
-      [
-        previewCap("comfyui-image", "图像生成工作流", "image", "/prompt", "POST", "confirmed", "200 OK · prompt_id returned"),
-        previewCap("comfyui-video", "视频生成工作流", "video", "/prompt", "POST", "unknown", "尚未探针 · workflow 待导入"),
-        previewCap("comfyui-vision", "视觉反推 / 打标", "vision", "/prompt", "POST", "manual", "手工验证 · WD14 tagger"),
-        previewCap("comfyui-text", "LLM 节点桥接", "text", "/v1/chat/completions", "POST", "unknown", "尚未探针 · 桥接节点未启用"),
-      ],
-      {
-        integrationMode: "external-port",
-        configStyle: "external-api",
-        executablePath: "",
-        baseUrl: "http://127.0.0.1:18228",
-        envDefaults: {},
-      }
-    ),
-  ];
-}
-
-function hydrateBrowserPreview(
-  themeParam: ThemePreset,
-  tabParam: TabId,
-  artParam: string | null,
-  compactParam: string | null
-) {
-  const validTheme = THEME_PRESETS.some((t) => t.id === themeParam) ? themeParam : "swiss-optical";
-  const previewSettings: AppSettings = {
-    gateway: {
-      configPath: "gateway.yaml",
-      listenAddr: "127.0.0.1:8848",
-      autoStartGateway: true,
-      closeToTray: true,
-    },
-    appearance: {
-      theme: validTheme,
-      material: "solid",
-      accentColor: "#FF5A1F",
-      glassOpacity: 0.9,
-      blurPx: 20,
-      wallpaperPath: "",
-      wallpaperOpacity: 0.28,
-      wallpaperBlur: 10,
-      artBackdrop: validTheme === "liquid-mercury",
-      motionLevel: "rich",
-      compactDensity: false,
-    },
-    // AppSettings 仍要求 extensions 字段（服务扩展注册表），保留空数组。
-    extensions: [],
-    // Engine Hub：多后端引擎注册表（含 text / translate / vision / asr /
-    // asr-stream / tts / image / video 能力与 confirmed / unknown / manual 状态）。
-    engines: buildPreviewEngines(),
-  };
-  applyThemePresetDefaults(previewSettings.appearance, validTheme);
-  if (artParam === "0" || artParam === "false") {
-    previewSettings.appearance.artBackdrop = false;
-  } else if (artParam === "1" || artParam === "true") {
-    previewSettings.appearance.artBackdrop = true;
-  }
-  if (compactParam === "1" || compactParam === "true") {
-    previewSettings.appearance.compactDensity = true;
-  } else if (compactParam === "0" || compactParam === "false") {
-    previewSettings.appearance.compactDensity = false;
-  }
-  settings.value = previewSettings;
-  activeTab.value = tabParam;
-  version.value = "0.1.0";
-  appMemoryMb.value = 68.4;
-  gatewayStatus.value = {
-    online: true,
-    managedByApp: true,
-    pid: 12048,
-    baseUrl: "http://127.0.0.1:8848",
-    runningModels: ["Qwen2.5-14B-Instruct"],
-    configExists: true,
-    configPath: previewSettings.gateway.configPath,
-    engineMode: "tensorportal-native",
-  };
-  models.value = [
-    { id: "Qwen2.5-14B-Instruct", name: "Qwen/Qwen2.5-14B-Instruct-GGUF", description: "llama.cpp-32K-chat", contextWindow: 32768, ctxLabel: "32K", engineShort: "llama.cpp", customQuantized: false, efforts: ["off", "low", "medium", "high"], meta: { context_window: 32768, max_output_tokens: 8192, engine: "llama.cpp", quantization: "Q4_K_M", kv_cache: "q8_0", vision_residency: "none", concurrency: 4, custom_quantized: false }, isRunning: true },
-    { id: "Qwen2.5-VL-7B-Instruct", name: "Qwen/Qwen2.5-VL-7B-Instruct-GGUF", description: "llama.cpp-32K-vision", contextWindow: 32768, ctxLabel: "32K", engineShort: "llama.cpp", customQuantized: false, efforts: ["off", "low", "medium"], meta: { context_window: 32768, max_output_tokens: 8192, engine: "llama.cpp", quantization: "Q4_K_M", kv_cache: "q8_0", vision_residency: "gpu", concurrency: 2, custom_quantized: false }, isRunning: false },
-    { id: "DeepSeek-R1-Distill-32B", name: "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B", description: "llama.cpp-64K-reasoning", contextWindow: 65536, ctxLabel: "64K", engineShort: "llama.cpp", customQuantized: false, efforts: ["low", "medium", "high"], meta: { context_window: 65536, max_output_tokens: 16384, engine: "llama.cpp", quantization: "Q4_K_M", kv_cache: "q8_0", vision_residency: "none", concurrency: 2, custom_quantized: false }, isRunning: false },
-    { id: "Llama-3.3-70B-Instruct", name: "meta-llama/Llama-3.3-70B-Instruct", description: "External-128K-chat", contextWindow: 131072, ctxLabel: "128K", engineShort: "vLLM", customQuantized: false, efforts: ["off", "on"], meta: { context_window: 131072, max_output_tokens: 16384, engine: "vLLM", quantization: "FP8", kv_cache: "fp8", vision_residency: "none", concurrency: 8, custom_quantized: false }, isRunning: false },
-    { id: "BGE-M3-Embedding", name: "BAAI/bge-m3", description: "llama.cpp-8K-embedding", contextWindow: 8192, ctxLabel: "8K", engineShort: "llama.cpp", customQuantized: false, efforts: [], meta: { context_window: 8192, max_output_tokens: 0, engine: "llama.cpp", quantization: "F16", kv_cache: "f16", vision_residency: "none", concurrency: 8, custom_quantized: false }, isRunning: false },
-  ];
-  selectedModelId.value = "Qwen2.5-14B-Instruct";
-  hardware.value = { cpu: { model: "Example Desktop CPU (16-Core)", physical_core_count: 16, logical_thread_count: 32 }, memory: { capacity_bytes: 64 * 1024 ** 3 }, operating_system: { name: "Windows 11" } };
-  gpuHistory.value = [38, 42, 65, 74, 68, 72, 79, 82, 76, 84, 71, 78].map((u) => ({
-    name: "Example Discrete GPU (24 GB)",
-    mem_used_mb: 14200,
-    mem_total_mb: 24576,
-    gpu_util_pct: u,
-    power_draw_w: 195 + u * 1.1,
-    fan_speed_pct: 48,
-    temperature_c: 61,
-  }));
-  stats.value = { total_requests: 128, total_input_tokens: 1240500, total_output_tokens: 96400 };
-  activity.value = [
-    { id: 1, model: "Qwen2.5-14B-Instruct", input_tokens: 4096, output_tokens: 512, prompt_tokens_per_second: 1420.5, tokens_per_second: 84.2, duration_ms: 8960 },
-    { id: 2, model: "Qwen2.5-VL-7B-Instruct", input_tokens: 8192, output_tokens: 768, prompt_tokens_per_second: 1860.0, tokens_per_second: 112.4, duration_ms: 11240 },
-  ];
-  upstreamLogs.value = [
-    "[llama-server] loaded model qwen2.5-14b-instruct-q4_k_m.gguf (4 parallel slots, ctx=32768)",
-    "[llama-server] kv cache initialized: q8_0, flash attention enabled",
-    "[llama-server] prompt 4096 tokens evaluated in 2.88 s (1420.5 tok/s), 512 generated in 6.08 s (84.2 tok/s)",
-  ].join("\n");
-  proxyLogs.value = [
-    "[INFO] POST /v1/chat/completions model=Qwen2.5-14B-Instruct",
-    "[INFO] attached upstream http://127.0.0.1:18201 healthy (4 parallel slots)",
-    "[INFO] completed 200 OK duration=8.96s",
-  ].join("\n");
-  logStreamConnected.value = true;
-}
-
 onMounted(async () => {
-  if (!isTauriRuntime) {
-    const qs = new URLSearchParams(window.location.search);
-    const pt = (qs.get("previewTheme") || "swiss-optical") as ThemePreset;
-    const ptab = (qs.get("previewTab") || "models") as TabId;
-    const part = qs.get("previewArt");
-    const pcompact = qs.get("previewCompact");
-    previewEditorModal.value = qs.get("previewEditor") === "1";
-    hydrateBrowserPreview(pt, ptab, part, pcompact);
-    if (settings.value) await applyAppearanceVars(settings.value);
-    return;
-  }
+  if (!isTauriRuntime) return;
 
-  const loaded = await bridge.loadSettings();
+  const [loaded, liveEngines, auto] = await Promise.all([
+    bridge.loadSettings(),
+    bridge.listUnifiedEngines().catch(() => [] as UnifiedEngineInfo[]),
+    bridge.getAutostartStatus().catch(() => false),
+  ]);
   settings.value = loaded;
+  engines.value = liveEngines;
+  autostartEnabled.value = auto;
   resolvedPaths.value = await bridge.resolveGatewayPaths(loaded);
-  autostartEnabled.value = await bridge.getAutostartStatus();
   await applyAppearanceVars(loaded);
 
   await refreshSnapshot();
@@ -632,7 +373,6 @@ onUnmounted(() => {
 
 <template>
   <div :class="['tp-viewport', { 'has-art': showArtBackdrop || Boolean(wallpaperDataUrl) }]">
-    <!-- Layer 0: Sibling Stage Canvas + Procedural SVG Art Backdrop -->
     <div class="tp-stage-bg" aria-hidden="true">
       <div :class="['tp-art-wallpaper', { 'is-on': showArtBackdrop }]">
         <svg viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
@@ -680,7 +420,6 @@ onUnmounted(() => {
       <div class="tp-reticle"></div>
     </div>
 
-    <!-- Layer 1: Sculpted Glass / Machined Application Frame (refracts Layer 0 behind it) -->
     <div class="tp-frame">
       <div class="tp-swiss-frame" aria-hidden="true"></div>
       <div class="tp-prism-sheen" aria-hidden="true"></div>
@@ -706,7 +445,14 @@ onUnmounted(() => {
       />
 
       <main class="tp-body">
-        <Transition name="view-fade" mode="out-in">
+        <div v-if="!isTauriRuntime" class="glass-card" style="padding: 28px; text-align: center; margin: auto">
+          <div style="font-weight: 700; font-size: 15px">请在 TensorPortal 桌面端运行</div>
+          <div class="muted" style="font-size: 12px; margin-top: 6px">
+            本应用直接依赖 Tauri 原生 Rust 网关与本地运行时发现，不提供静态假数据预览。
+          </div>
+        </div>
+
+        <Transition v-else name="view-fade" mode="out-in">
           <ModelsView
             v-if="activeTab === 'models'"
             key="models"
@@ -714,12 +460,12 @@ onUnmounted(() => {
             :models="models"
             :loading-model="loadingModel"
             :busy="busy"
-            :engines="settings?.engines || []"
+            :engines="engines"
             :external-create-engine="pendingCreateEngine"
-            :preview-editor-open="previewEditorModal"
             @load-model="handleLoadModel"
             @unload-model="handleUnloadModel"
             @go-playground="handleGoPlayground"
+            @go-engines="activeTab = 'extensions'"
             @models-changed="refreshSnapshot()"
             @consume-external-create="pendingCreateEngine = null"
             @toast="pushToast"
@@ -745,13 +491,14 @@ onUnmounted(() => {
           />
 
           <ExtensionsView
-            v-else-if="activeTab === 'extensions' && settings"
+            v-else-if="activeTab === 'extensions'"
             key="extensions"
-            :settings="settings"
+            :engines="engines"
             :models="models"
             :gateway-url="gatewayBaseUrl"
-            @save-settings="handleSaveSettings"
+            @engines-updated="handleEnginesUpdated"
             @create-model-for-engine="(eng) => { pendingCreateEngine = eng; activeTab = 'models'; }"
+            @open-model="handleJumpToModel"
             @toast="pushToast"
           />
 
@@ -788,7 +535,7 @@ onUnmounted(() => {
         <div class="row" style="gap: 12px">
           <span>TensorPortal Desktop · {{ gatewayBaseUrl }}</span>
           <span>|</span>
-          <span>{{ runningModels.length ? `活跃: ${runningModels.join(", ")}` : `${models.length} 模型就绪 · 显存空闲` }}</span>
+          <span>{{ runningModels.length ? `活跃: ${runningModels.join(", ")}` : `${models.length} 模型就绪 · ${engines.length} 引擎纳管` }}</span>
         </div>
         <div class="row" style="gap: 14px">
           <span>STYLE: {{ activeThemeMeta.footerLabel }}</span>

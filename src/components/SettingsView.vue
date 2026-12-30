@@ -55,8 +55,7 @@ watch(
     if (!val) return;
     local.gateway = clone(val.gateway);
     local.appearance = clone(val.appearance);
-    local.extensions = val.extensions ? clone(val.extensions) : undefined;
-    local.engines = clone(val.engines || []);
+    local.probeEvidence = clone(val.probeEvidence || {});
   },
   { deep: true }
 );
@@ -132,7 +131,7 @@ function resetAppearance() {
 }
 
 async function browseConfig() {
-  const p = await bridge.pickExecutableOrFile("选择模型配置文件 gateway.yaml", ["yaml", "yml"]);
+  const p = await bridge.pickAnyFile("选择模型配置文件 gateway.yaml", ["yaml", "yml"]);
   if (p) {
     local.gateway.configPath = p;
     commit();

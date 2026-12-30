@@ -7,6 +7,7 @@ use std::path::Path;
 #[derive(Debug, Clone)]
 pub struct ModelConfig {
     pub id: String,
+    pub engine: String,
     pub name: String,
     pub description: String,
     pub capabilities: JsonValue,
@@ -358,6 +359,10 @@ impl GatewayConfig {
                 return Err(format!("模型 `{id}` 配置必须是映射对象"));
             };
 
+            let engine = as_str(map_get(mm, "engine"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             let name = as_str(map_get(mm, "name"))
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -438,6 +443,7 @@ impl GatewayConfig {
                 id.clone(),
                 ModelConfig {
                     id,
+                    engine,
                     name,
                     description,
                     capabilities,

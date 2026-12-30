@@ -35,6 +35,7 @@ pub fn build_router(state: GatewayState, max_body_mb: usize) -> Router {
         .route("/api/version", get(handle_version))
         .route("/running", get(handle_running))
         .route("/v1/models", get(handle_models))
+        .route("/api/engines", get(handle_engines))
         .route("/api/hardware", get(handle_hardware))
         .route("/api/performance", get(handle_performance))
         .route("/api/metrics/stats", get(handle_stats))
@@ -121,12 +122,30 @@ async fn handle_reload(State(st): State<GatewayState>) -> impl IntoResponse {
     }
 }
 
+async fn handle_engines(State(st): State<GatewayState>) -> impl IntoResponse {
+    let cfg = st.config.read().map(|c| c.clone()).ok();
+    let list = tokio::task::spawn_blocking(move || {
+        let settings = crate::settings::load_settings_sync();
+        crate::engines::resolve_unified_engines(&settings, cfg.as_ref())
+    })
+    .await
+    .unwrap_or_default();
+    Json(json!({ "data": list }))
+}
+
 async fn handle_models(State(st): State<GatewayState>) -> impl IntoResponse {
     let created = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     let cfg = st.config.read().map(|c| c.clone()).unwrap_or_default();
+    let cfg_for_reg = cfg.clone();
+    let registry = tokio::task::spawn_blocking(move || {
+        let settings = crate::settings::load_settings_sync();
+        crate::engines::resolve_unified_engines(&settings, Some(&cfg_for_reg))
+    })
+    .await
+    .unwrap_or_default();
     let running: HashSet<String> = st
         .supervisor
         .running_list()
@@ -137,6 +156,7 @@ async fn handle_models(State(st): State<GatewayState>) -> impl IntoResponse {
     let mut data = Vec::new();
     for (id, m) in &cfg.models {
         let is_up = running.contains(id);
+        let binding = crate::engines::validate_model_binding(m, &registry);
         let ctx = m
             .capabilities
             .get("context")
@@ -187,6 +207,7 @@ async fn handle_models(State(st): State<GatewayState>) -> impl IntoResponse {
                 "metadata": m.metadata,
                 "n_ctx": ctx
             },
+            "engine_binding": binding,
             "status": {
                 "value": if is_up { "ready" } else { "unloaded" }
             }
@@ -372,6 +393,9 @@ async fn handle_inference(
                 }
             }
         }
+        if let Some(obj) = val.as_object_mut() {
+            ensure_openai_stream_usage(uri.path(), obj);
+        }
         let rewritten = serde_json::to_vec(&val).map(Bytes::from).unwrap_or(body);
         (requested, rewritten)
     };
@@ -411,6 +435,29 @@ async fn handle_inference(
         ready._guard,
     )
     .await
+}
+
+fn ensure_openai_stream_usage(path: &str, obj: &mut serde_json::Map<String, Value>) {
+    if !path.ends_with("/chat/completions") {
+        return;
+    }
+    if obj.get("stream").and_then(|v| v.as_bool()) != Some(true) {
+        return;
+    }
+    match obj.get_mut("stream_options") {
+        Some(Value::Object(so)) => {
+            if !so.contains_key("include_usage") {
+                so.insert("include_usage".to_string(), Value::Bool(true));
+            }
+        }
+        None | Some(Value::Null) => {
+            obj.insert(
+                "stream_options".to_string(),
+                json!({ "include_usage": true }),
+            );
+        }
+        _ => {}
+    }
 }
 
 #[derive(Default)]
@@ -669,13 +716,17 @@ async fn proxy_to_upstream(
                 while let Some(pos) = self.line_buf.iter().position(|&b| b == b'\n') {
                     let line_bytes: Vec<u8> = self.line_buf.drain(..=pos).collect();
                     let line = String::from_utf8_lossy(&line_bytes);
-                    let trimmed = line.trim();
-                    if let Some(payload) = trimmed.strip_prefix("data:") {
-                        let data = payload.trim();
-                        if !data.is_empty() && data != "[DONE]" {
-                            if let Ok(v) = serde_json::from_str::<Value>(data) {
-                                self.metrics.ingest_json(&v, Some(elapsed_ms));
-                            }
+                    self.ingest_sse_line(&line, elapsed_ms);
+                }
+            }
+
+            fn ingest_sse_line(&mut self, line: &str, elapsed_ms: u64) {
+                let trimmed = line.trim();
+                if let Some(payload) = trimmed.strip_prefix("data:") {
+                    let data = payload.trim();
+                    if !data.is_empty() && data != "[DONE]" {
+                        if let Ok(v) = serde_json::from_str::<Value>(data) {
+                            self.metrics.ingest_json(&v, Some(elapsed_ms));
                         }
                     }
                 }
@@ -687,6 +738,12 @@ async fn proxy_to_upstream(
                 }
                 self.recorded = true;
                 self.flush_complete_lines();
+                if !self.line_buf.is_empty() {
+                    let elapsed_ms = self.t0.elapsed().as_millis() as u64;
+                    let rem = std::mem::take(&mut self.line_buf);
+                    let line = String::from_utf8_lossy(&rem);
+                    self.ingest_sse_line(&line, elapsed_ms);
+                }
                 let duration_ms = self.t0.elapsed().as_millis() as u64;
                 self.metrics.finalize_tps(duration_ms);
                 self.logs.push_http(format!(
@@ -819,7 +876,7 @@ async fn proxy_to_upstream(
 
 #[cfg(test)]
 mod tests {
-    use super::ParsedMetrics;
+    use super::{ensure_openai_stream_usage, ParsedMetrics};
     use serde_json::json;
 
     #[test]
@@ -890,5 +947,40 @@ mod tests {
 
         assert!((metrics.prompt_tps - 1234.5).abs() < 1e-6);
         assert!((metrics.decode_tps - 98.7).abs() < 1e-6);
+    }
+
+    #[test]
+    fn openai_stream_injects_include_usage_only_for_chat_streams() {
+        let mut req = json!({ "model": "demo-model", "stream": true });
+        ensure_openai_stream_usage("/v1/chat/completions", req.as_object_mut().unwrap());
+        assert_eq!(req["stream_options"]["include_usage"], json!(true));
+
+        let mut ant = json!({ "model": "demo-model", "stream": true });
+        ensure_openai_stream_usage("/v1/messages", ant.as_object_mut().unwrap());
+        assert!(ant.get("stream_options").is_none());
+
+        let mut non_stream = json!({ "model": "demo-model", "stream": false });
+        ensure_openai_stream_usage("/v1/chat/completions", non_stream.as_object_mut().unwrap());
+        assert!(non_stream.get("stream_options").is_none());
+    }
+
+    #[test]
+    fn speculative_multi_token_sse_uses_usage_over_chunk_count() {
+        let mut metrics = ParsedMetrics::default();
+        for i in 0..10 {
+            metrics.ingest_json(
+                &json!({ "choices": [{ "delta": { "reasoning_content": "三个字" } }] }),
+                Some(755 + i * 100),
+            );
+        }
+        metrics.ingest_json(
+            &json!({ "choices": [], "usage": { "prompt_tokens": 93, "completion_tokens": 11454 } }),
+            Some(64763),
+        );
+        metrics.finalize_tps(64763);
+        assert_eq!(metrics.input_tokens, 93);
+        assert_eq!(metrics.output_tokens, 11454);
+        assert!(metrics.prompt_tps > 120.0 && metrics.prompt_tps < 126.0);
+        assert!(metrics.decode_tps > 178.0 && metrics.decode_tps < 180.0);
     }
 }

@@ -179,6 +179,7 @@ function parseSingleModel(id: string, raw: Record<string, unknown>): ModelYamlDr
   const cmdStop = typeof raw.cmdStop === "string" ? raw.cmdStop : "";
   return {
     id,
+    engine: typeof raw.engine === "string" ? raw.engine.trim() : "",
     name: typeof raw.name === "string" ? raw.name : "",
     description: typeof raw.description === "string" ? raw.description : "",
     capabilities: parseCapabilities(raw.capabilities),
@@ -347,6 +348,7 @@ export function upsertModelInGatewayYaml(
   }
   const node = modelNode as YAMLMap;
 
+  mapSetOrDelete(node, doc, "engine", (draft.engine || "").trim());
   mapSetOrDelete(node, doc, "name", draft.name.trim());
   mapSetOrDelete(node, doc, "description", draft.description.trim());
 
@@ -666,19 +668,14 @@ export function applyCliFlagToCmd(cmd: string, flag: string, value?: string): st
   return lines.map((tokens) => tokens.join(" ")).join("\n");
 }
 
+import { parseEfforts } from "./api";
+
 /* ============================================================================
  * Description <-> reasoning-effort helpers
  * ==========================================================================*/
 
 export function parseEffortsFromDescription(desc: string): string[] {
-  const clean = (desc || "").replace(/\[Self-Quant\]/gi, "").trim();
-  if (!clean) return [];
-  const parts = clean.split("-");
-  const tail = parts.length >= 3 ? parts.slice(2).join("-") : clean;
-  return tail
-    .split("/")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return parseEfforts(desc);
 }
 
 export function stripSelfQuantTag(desc: string): boolean {

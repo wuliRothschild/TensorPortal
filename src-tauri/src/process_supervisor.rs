@@ -289,6 +289,27 @@ impl ProcessSupervisor {
             (m, cfg.clone())
         };
 
+        // Strict Model <-> Engine binding gate: refuse before touching any running GPU peer.
+        let model_for_gate = model.clone();
+        let cfg_for_gate = cfg_snapshot.clone();
+        let binding = tokio::task::spawn_blocking(move || {
+            let settings = crate::settings::load_settings_sync();
+            let registry = crate::engines::resolve_unified_engines(&settings, Some(&cfg_for_gate));
+            crate::engines::validate_model_binding(&model_for_gate, &registry)
+        })
+        .await
+        .map_err(|e| format!("引擎绑定校验任务异常: {e}"))?;
+        if binding.status != "ready" {
+            let msg = binding.error.unwrap_or_else(|| {
+                format!(
+                    "模型 `{}` 绑定的后端引擎状态异常 ({})",
+                    model.id, binding.status
+                )
+            });
+            self.logs.push_proxy(format!("[supervisor] REFUSE: {msg}"));
+            return Err(msg);
+        }
+
         if model.cmd.is_empty() && !model.proxy.is_empty() {
             return Ok(ReadyEndpoint {
                 base_url: model.proxy.clone(),

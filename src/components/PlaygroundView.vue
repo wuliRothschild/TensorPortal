@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { Copy, Send, Square, Trash2 } from "lucide-vue-next";
-import { effortLabel } from "../services/api";
+import { effortLabel, isNonThinkingEfforts } from "../services/api";
 import {
   clearPlaygroundMessages,
   ensurePlaygroundModel,
@@ -84,15 +84,18 @@ function sendPrompt() {
       </div>
 
       <div class="row" style="gap: 6px; flex-wrap: wrap">
-        <span class="muted" style="font-size: 12.5px">思考深度</span>
-        <button
-          v-for="eff in currentEfforts"
-          :key="eff"
-          :class="['chip-btn', { active: playgroundStore.effort === eff }]"
-          @click="playgroundStore.effort = eff"
-        >
-          {{ effortLabel(eff) }}
-        </button>
+        <span class="muted" style="font-size: 12.5px">思考模式</span>
+        <span v-if="isNonThinkingEfforts(currentEfforts)" class="tag">非思考模型（纯直出）</span>
+        <template v-else>
+          <button
+            v-for="eff in currentEfforts"
+            :key="eff"
+            :class="['chip-btn', { active: playgroundStore.effort === eff }]"
+            @click="playgroundStore.effort = eff"
+          >
+            {{ effortLabel(eff) }}
+          </button>
+        </template>
       </div>
 
       <div class="row" style="gap: 6px">

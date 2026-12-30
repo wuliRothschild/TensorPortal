@@ -15,6 +15,7 @@ macros:
 
 models:
   "Qwen2.5-14B-Instruct":
+    engine: "llamacpp"
     name: "Qwen/Qwen2.5-14B-Instruct-GGUF"
     description: "General chat and coding (32K context)"
     aliases:
@@ -48,6 +49,7 @@ models:
     ttl: 900
 
   "BGE-M3-Embedding":
+    engine: "llamacpp"
     name: "BAAI/bge-m3"
     description: "Multilingual text embeddings"
     capabilities:

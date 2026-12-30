@@ -64,7 +64,7 @@
 ### 方式一：直接下载预编译程序（Windows x64）
 
 1. 前往 [Releases](https://github.com/wuliRothschild/TensorPortal/releases/tag/v0.1.0) 页面下载 `TensorPortal-v0.1.0-windows-x64.exe`。
-2. 参考 [`gateway.example.yaml`](gateway.example.yaml) 创建 `gateway.yaml` 并修改为你本机的推理引擎与模型权重路径，放在程序同目录（或在「设置」中指定路径）。
+2. 参考 [`engines.example.yaml`](engines.example.yaml) 与 [`gateway.example.yaml`](gateway.example.yaml) 在程序同目录创建 `engines.yaml` 与 `gateway.yaml`，修改为你本机的推理引擎与模型权重路径。
 3. 启动程序后，将任意 OpenAI 或 Anthropic 兼容客户端的 Base URL 指向 `http://127.0.0.1:8848` 即可（API Key 可填任意非空占位值）。
 
 ### 方式二：从源码构建
@@ -74,6 +74,7 @@
 ```bash
 git clone https://github.com/wuliRothschild/TensorPortal.git
 cd TensorPortal
+cp engines.example.yaml engines.yaml   # 声明本机受管或外部端口引擎
 cp gateway.example.yaml gateway.yaml   # 按本机路径编辑引擎与模型配置
 pnpm install
 
@@ -83,21 +84,21 @@ pnpm tauri dev
 # 纯浏览器界面预览（内置脱敏示例数据与遥测）
 pnpm dev
 
-# 生产构建
-pnpm build
-cargo build --release --manifest-path src-tauri/Cargo.toml
+# 生产构建（通过 Tauri custom-protocol 内嵌前端 dist/ 资源）
+pnpm tauri build --no-bundle
 ```
 
 ## 配置文件说明
 
 - `tensorportal.config.json`：默认 `configPath`（`gateway.yaml`）与网关监听地址 `listenAddr`（`127.0.0.1:8848`）。
-- `gateway.yaml`：配置全局超时/TTL、`macros` 宏、`models`（受管 `cmd` 或外部 `proxy`）以及互斥切换 `groups`，完整示例见 [`gateway.example.yaml`](gateway.example.yaml)。
+- `engines.yaml`：声明式零硬编码引擎注册表（`discovery` 发现规则、`configStyle`、`cmdTemplate`、`capabilities`），支持直接改写 YAML 或在「扩展」界面热增删改而无需重新编译，完整示例见 [`engines.example.yaml`](engines.example.yaml)。
+- `gateway.yaml`：配置全局超时/TTL、`macros` 宏、`models`（每个模型显式通过 `engine: <id>` 绑定引擎）以及互斥切换 `groups`，完整示例见 [`gateway.example.yaml`](gateway.example.yaml)。
 
 ## 网关接口一览
 
 | 类别 | 接口路径 |
 | --- | --- |
-| 状态与控制 | `GET /health`、`GET /api/version`、`GET /running`、`POST /api/config/reload`、`POST /api/models/unload`、`POST /api/models/unload/{model}` |
+| 状态与控制 | `GET /health`、`GET /api/version`、`GET /api/engines`、`GET /running`、`POST /api/config/reload`、`POST /api/models/unload`、`POST /api/models/unload/{model}` |
 | 遥测与日志 | `GET /api/hardware`、`GET /api/performance`、`GET /api/metrics/stats`、`GET /api/metrics/activity`、`GET /api/events/logs`（SSE） |
 | OpenAI 兼容 | `GET /v1/models`、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/responses`、`POST /v1/embeddings` |
 | Anthropic 兼容 | `POST /v1/messages`、`POST /v1/messages/count_tokens` |

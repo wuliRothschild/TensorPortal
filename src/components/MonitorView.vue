@@ -250,7 +250,7 @@ const utilPath = computed(() => {
           <div><span class="oled-k">GPU   :</span> {{ latest?.name || "-" }}</div>
           <div><span class="oled-k">CPU   :</span> {{ hardware.cpu?.model || "-" }}</div>
           <div><span class="oled-k">Cores :</span> {{ hardware.cpu ? `${hardware.cpu.physical_core_count}C / ${hardware.cpu.logical_thread_count}T` : "-" }}</div>
-          <div><span class="oled-k">RAM   :</span> {{ ramGiB }} GiB RAM · {{ hardware.operating_system?.name || "Windows" }}</div>
+          <div><span class="oled-k">RAM   :</span> {{ ramGiB }} GiB DDR5 · {{ hardware.operating_system?.name || "Windows" }}</div>
         </div>
       </div>
     </div>
